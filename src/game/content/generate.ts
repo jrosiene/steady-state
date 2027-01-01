@@ -223,6 +223,7 @@ export function generateWard(options: WardOptions = {}): GeneratedWard {
       tempOffset: base.tempOffset,
       rrOffset: base.rrOffset,
       baselineDrive: respiratoryDrive(atHandover),
+      baselineTone: atHandover.noTone,
       findings: archetype.findings?.(ctx, atHandover),
       declaresAt: slots[i],
       declared: declares,

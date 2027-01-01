@@ -67,8 +67,26 @@ export function respiratoryRate(snap: Snapshot, rrOffset = 0): number {
  * so a patient who becomes septic during the shift also becomes febrile, and a
  * patient whose sepsis is treated defervesces.
  */
-export function temperature(snap: Snapshot, offsetC = 0): number {
-  return 36.8 + snap.noTone * 2.2 + offsetC;
+export function temperature(snap: Snapshot, offsetC = 0, baselineTone = 0): number {
+  // Saturating rather than linear in mediator load, which is both how a febrile
+  // response behaves and what makes the number usable. The linear map gave
+  // 2.2 °C across the whole range of `noTone`, and `noTone` rarely passes 0.5
+  // even in frank septic shock — so a urosepsis at its worst charted 37.9 and a
+  // nurse saying "spiked a fever" was never going to be corroborated by the
+  // observation chart. A Michaelis-style curve climbs fast off a near-zero tone,
+  // which is the part that matters, and then flattens instead of running away.
+  //
+  // `baselineTone` is this patient's own inflammatory tone at sign-out, and it
+  // is subtracted for the same reason `baselineDrive` is subtracted from the
+  // respiratory grading: several cases are written with a standing inflammatory
+  // load — a neutropenic transplant, an infected disc, necrotic pancreas — and
+  // counting it twice, once through the tone and again through `tempOffset`,
+  // handed those patients over at 38.7 under a sign-out that said afebrile. With
+  // the baseline removed, `tempOffset` means what it was always meant to mean:
+  // the fever the patient was admitted with, which is the day team's problem,
+  // while the curve carries the fever that arrives on your shift, which is yours.
+  const rise = Math.max(0, snap.noTone - baselineTone);
+  return 36.8 + 2.6 * (rise / (rise + 0.18)) + offsetC;
 }
 
 /** Build the vitals a nurse would chart from the patient's true physiology. */
@@ -78,6 +96,7 @@ export function chartVitals(
   o2Device: string,
   tempOffset = 0,
   rrOffset = 0,
+  baselineTone = 0,
 ): Vitals {
   const { sbp, dbp } = bloodPressure(snap);
   return {
@@ -88,7 +107,7 @@ export function chartVitals(
     map: Math.round(snap.map),
     rr: respiratoryRate(snap, rrOffset),
     spo2: Math.round(snap.spO2 * 100),
-    tempC: Math.round(temperature(snap, tempOffset) * 10) / 10,
+    tempC: Math.round(temperature(snap, tempOffset, baselineTone) * 10) / 10,
     o2: o2Device,
   };
 }
@@ -107,6 +126,19 @@ export interface Gestalt {
   perf: GestaltGrade;
   /** Prose description, worst finding first. */
   text: string;
+  /**
+   * The temperature the nurse would read off the chart at this moment, in °C.
+   *
+   * Carried on the gestalt so a scripted page can quote the number the player
+   * will see rather than a number the author picked. Fever is derived from the
+   * inflammatory mediator tone, which starts near zero and ramps over the best
+   * part of an hour, so a page written as "spiked to 39.5" and sent the instant
+   * the insult begins announced a fever that the chart put at 37.7 — the nurse
+   * and the observation chart disagreeing about the one vital sign the call was
+   * about. Pages that are about a temperature now wait for it (`PageTrigger`
+   * axis `temp`) and report what it actually is.
+   */
+  tempC: number;
 }
 
 /**
@@ -131,9 +163,18 @@ export interface Gestalt {
  * the COPD patient who lives at 22 is not in distress at 22 and the young patient
  * who lives at 12 is in trouble at 24.
  */
-export function assessAppearance(snap: Snapshot, baselineDrive = 0): Gestalt {
+export function assessAppearance(
+  snap: Snapshot,
+  baselineDrive = 0,
+  /**
+   * The charted temperature, which only the shift engine can compute — it owns
+   * the case's own offset and whether an antipyretic is currently masking it.
+   * Defaults to the untreated derivation for callers that have neither.
+   */
+  tempC = temperature(snap),
+): Gestalt {
   if (snap.cardiovascularStatus === 'arrest') {
-    return { wob: 3, perf: 3, text: 'unresponsive, no palpable pulse' };
+    return { wob: 3, perf: 3, text: 'unresponsive, no palpable pulse', tempC };
   }
 
   // Pulmonary congestion is visible and audible at the bedside long before it is
@@ -160,7 +201,7 @@ export function assessAppearance(snap: Snapshot, baselineDrive = 0): Gestalt {
     0;
 
   if (wob === 0 && perf === 0) {
-    return { wob, perf, text: 'comfortable and conversant, no distress' };
+    return { wob, perf, text: 'comfortable and conversant, no distress', tempC };
   }
 
   const breathing =
@@ -183,7 +224,7 @@ export function assessAppearance(snap: Snapshot, baselineDrive = 0): Gestalt {
 
   // The worse axis leads; ties go to breathing, which is the more visible.
   const parts = wob >= perf ? [breathing, perfusion] : [perfusion, breathing];
-  return { wob, perf, text: parts.filter(Boolean).join('; ') };
+  return { wob, perf, text: parts.filter(Boolean).join('; '), tempC };
 }
 
 /** Prose-only convenience wrapper. */

@@ -216,9 +216,9 @@ describe('pronouns and verb agreement', () => {
     // branch has to be rendered — a broken template hiding in the tier that only
     // fires on a mild case is exactly the one that would reach a player.
     const grades: Gestalt[] = [0, 1, 2, 3].flatMap((n) => [
-      { wob: n as 0 | 1 | 2 | 3, perf: 0 as const, text: '' },
-      { wob: 0 as const, perf: n as 0 | 1 | 2 | 3, text: '' },
-      { wob: n as 0 | 1 | 2 | 3, perf: n as 0 | 1 | 2 | 3, text: '' },
+      { wob: n as 0 | 1 | 2 | 3, perf: 0 as const, text: '', tempC: 38.4 },
+      { wob: 0 as const, perf: n as 0 | 1 | 2 | 3, text: '', tempC: 38.4 },
+      { wob: n as 0 | 1 | 2 | 3, perf: n as 0 | 1 | 2 | 3, text: '', tempC: 38.4 },
     ]);
 
     for (let i = 0; i < 15; i++) {
@@ -2065,7 +2065,7 @@ const BRITISH = [
 function playerFacingText(): string[] {
   const out: string[] = [];
   const grades: Gestalt[] = [0, 1, 2, 3].map((n) => ({
-    wob: n as 0 | 1 | 2 | 3, perf: n as 0 | 1 | 2 | 3, text: '',
+    wob: n as 0 | 1 | 2 | 3, perf: n as 0 | 1 | 2 | 3, text: '', tempC: 38.4,
   }));
 
   for (const order of ORDERS) {

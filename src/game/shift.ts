@@ -6,7 +6,7 @@ import { stepPhysics, WARD_PHYSICS_DT } from './physics';
 import { generateWard, DEFAULT_ACUITY } from './content/generate';
 import { makeRng, type Rng } from './content/rng';
 import { ORDER_BY_ID, O2_LABEL_PREFIX } from './orders';
-import { assessAppearance, chartVitals, resolveLabPanel, clockTime, type Gestalt } from './clinical';
+import { assessAppearance, chartVitals, resolveLabPanel, clockTime, temperature, type Gestalt } from './clinical';
 import { answerQuestion, vitalsConcern, NURSE_QUESTIONS } from './nurse';
 import { attendingAdvice, specialtyAdvice } from './consults';
 import { ordersSatisfiedBy } from './scoring';
@@ -268,6 +268,21 @@ export class ShiftEngine {
   }
 
   /**
+   * The bedside look, with the temperature the chart would actually show.
+   *
+   * Every gestalt inside the engine goes through here, because the charted
+   * temperature is the one vital sign `assessAppearance` cannot derive on its
+   * own: the case's offset and any antipyresis live on the runtime.
+   */
+  private gestaltFor(p: PatientRuntime, snap = this.snapshot(p)): Gestalt {
+    return assessAppearance(
+      snap,
+      p.case.baselineDrive,
+      temperature(snap, this.tempOffsetFor(p), p.case.baselineTone),
+    );
+  }
+
+  /**
    * What the player is entitled to see for one patient.
    *
    * Monitored patients render live physiology; everyone else renders the last
@@ -278,7 +293,7 @@ export class ShiftEngine {
     const snap = this.snapshot(p);
     const live = p.monitored && !isInactive(p);
     const displayVitals = live
-      ? chartVitals(snap, this.time, p.o2Device, this.tempOffsetFor(p), p.case.rrOffset)
+      ? chartVitals(snap, this.time, p.o2Device, this.tempOffsetFor(p), p.case.rrOffset, p.case.baselineTone)
       : p.lastVitals;
     return {
       runtime: p,
@@ -337,7 +352,7 @@ export class ShiftEngine {
   private drainPendingPages(p: PatientRuntime) {
     if (p.pendingPages.length === 0) return;
 
-    const gestalt = assessAppearance(this.snapshot(p), p.case.baselineDrive);
+    const gestalt = this.gestaltFor(p);
     const still: { event: number; sendBy: number }[] = [];
 
     for (const pending of p.pendingPages) {
@@ -347,7 +362,13 @@ export class ShiftEngine {
         : trigger.axis === 'perf' ? gestalt.perf
         : Math.max(gestalt.wob, gestalt.perf);
 
-      if (grade < (trigger.grade ?? 1) && this.time < pending.sendBy) {
+      // A fever page waits on the thermometer, not on how the patient looks:
+      // someone can be febrile and well, and the call is about the number.
+      const ready = trigger.axis === 'temp'
+        ? gestalt.tempC >= (trigger.tempC ?? 38)
+        : grade >= (trigger.grade ?? 1);
+
+      if (!ready && this.time < pending.sendBy) {
         still.push(pending);
         continue;
       }
@@ -366,7 +387,7 @@ export class ShiftEngine {
   ) {
     const body = typeof page === 'string'
       ? page
-      : page(gestalt ?? assessAppearance(this.snapshot(p), p.case.baselineDrive));
+      : page(gestalt ?? this.gestaltFor(p));
 
     this.post(p, 'nurse', p.case.nurse, body, 'page', urgent);
     p.lastPageAt = this.time;
@@ -378,7 +399,7 @@ export class ShiftEngine {
   private routineVitals(p: PatientRuntime) {
     if (p.monitored) {
       // Continuous monitoring keeps the chart current without a nurse walking in.
-      p.lastVitals = chartVitals(this.snapshot(p), this.time, p.o2Device, this.tempOffsetFor(p), p.case.rrOffset);
+      p.lastVitals = chartVitals(this.snapshot(p), this.time, p.o2Device, this.tempOffsetFor(p), p.case.rrOffset, p.case.baselineTone);
       p.lastVitalsAt = this.time;
       return;
     }
@@ -403,7 +424,7 @@ export class ShiftEngine {
    */
   takeVitals(p: PatientRuntime, { silent = false } = {}) {
     const snap = this.snapshot(p);
-    const vitals = chartVitals(snap, this.time, p.o2Device, this.tempOffsetFor(p), p.case.rrOffset);
+    const vitals = chartVitals(snap, this.time, p.o2Device, this.tempOffsetFor(p), p.case.rrOffset, p.case.baselineTone);
     p.lastVitals = vitals;
     p.lastVitalsAt = this.time;
 
@@ -449,7 +470,7 @@ export class ShiftEngine {
     const snap = this.snapshot(p);
     if (snap.cardiovascularStatus === 'arrest') return;
 
-    const gestalt = assessAppearance(snap, p.case.baselineDrive);
+    const gestalt = this.gestaltFor(p, snap);
     const grade = Math.max(gestalt.wob, gestalt.perf);
 
     // Improvement resets the reference: the nurse's sense of the patient tracks
@@ -1165,7 +1186,7 @@ function createRuntime(c: PatientCase): PatientRuntime {
 
   // Sign-out vitals: what the day team charted before handing over.
   const snap = computeSnapshot(state, params);
-  runtime.lastVitals = chartVitals(snap, 0, runtime.o2Device, c.tempOffset, c.rrOffset);
+  runtime.lastVitals = chartVitals(snap, 0, runtime.o2Device, c.tempOffset, c.rrOffset, c.baselineTone);
 
   return runtime;
 }

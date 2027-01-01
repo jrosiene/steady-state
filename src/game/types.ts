@@ -254,10 +254,20 @@ export interface PriorLab {
  * A page carrying a trigger is held back until the bedside catches up.
  */
 export interface PageTrigger {
-  /** Which axis of the bedside look this page is about. */
-  axis: 'wob' | 'perf' | 'either';
+  /**
+   * Which axis of the bedside look this page is about.
+   *
+   * `temp` is the odd one out and exists for the same reason as the rest: a page
+   * whose subject is a fever has to wait for the thermometer to agree with it.
+   * Fever is derived from the inflammatory tone rather than scripted, and that
+   * tone ramps over the better part of an hour, so a "has spiked a fever" sent
+   * the moment the insult starts is read against a chart showing 36.9.
+   */
+  axis: 'wob' | 'perf' | 'either' | 'temp';
   /** Hold until that axis reaches this grade. Defaults to 1 — visibly not right. */
   grade?: 1 | 2 | 3;
+  /** For `axis: 'temp'`: hold until the charted temperature reaches this (°C). */
+  tempC?: number;
   /**
    * Send anyway this many sim-seconds after `at`.
    *
@@ -407,6 +417,14 @@ export interface PatientCase {
    * from the case's own baseline physiology.
    */
   baselineDrive: number;
+  /**
+   * This patient's inflammatory mediator tone at the moment they were handed
+   * over, which the charted temperature is measured against.
+   *
+   * The counterpart to `baselineDrive`, and there for the same reason. See
+   * `temperature` in clinical.ts.
+   */
+  baselineTone: number;
   /**
    * Sim-time at which this case first declares itself.
    *
