@@ -107,6 +107,9 @@ export interface GeneratedWard {
 export function generateWard(options: WardOptions = {}): GeneratedWard {
   const seed = options.seed ?? randomSeed();
   const rng = makeRng(seed);
+  // A side stream, so that adding a draw here cannot shift the ward every other
+  // decision was made from. Same seed in, same eight patients out.
+  const sideRng = makeRng(`${seed}:side`);
   const size = clampWardSize(options.size ?? WARD_SIZE);
   const setting = options.setting ?? 'community';
   const acuity = Math.max(0, Math.min(1, options.acuity ?? DEFAULT_ACUITY));
@@ -211,6 +214,13 @@ export function generateWard(options: WardOptions = {}): GeneratedWard {
       { ...DEFAULT_PARAMS, ...target.params },
     );
 
+    // Drawn once. The archetype's history generator consumes the seeded stream,
+    // so calling it twice would shift every draw after it and change the ward.
+    const history = [...new Set([
+      ...archetype.history(ctx),
+      ...comorbidities.map((c) => c.label),
+    ])];
+
     return {
       id: `${archetype.id}-${demo.room}`,
       archetypeId: archetype.id,
@@ -229,7 +239,10 @@ export function generateWard(options: WardOptions = {}): GeneratedWard {
       // Comorbidities appear in the history, so the information is available to a
       // player who reads the chart — a beta-blocker is only a trap if it was
       // written down and overlooked.
-      history: [...archetype.history(ctx), ...comorbidities.map((c) => c.label)],
+      // Deduplicated: several archetypes name a condition in their own history
+      // that the comorbidity sampler can also draw, and a problem list reading
+      // "Obesity · Anxiety · Obesity" is a chart nobody wrote.
+      history,
       handoff: buildHandoff(rng, archetype, ctx),
       setting: archetype.setting ?? setting,
       medications: archetype.medications?.(ctx) ?? [],
@@ -246,6 +259,14 @@ export function generateWard(options: WardOptions = {}): GeneratedWard {
       paramOverrides: target.params,
       stateOverrides: target.state,
       tempOffset: base.tempOffset,
+      // Glucose is the most-checked number on a night shift, and where a patient
+      // starts from is mostly about whether they are diabetic — which the history
+      // already says, so it is read from there rather than sampled independently
+      // and allowed to contradict it.
+      glucoseBaseline: base.glucoseBaseline
+        ?? (isDiabetic(history)
+          ? sideRng.int(138, 208)
+          : sideRng.int(86, 114)),
       rrOffset: base.rrOffset,
       baselineDrive: respiratoryDrive(atHandover),
       findings: archetype.findings?.(ctx, atHandover),
@@ -494,3 +515,13 @@ const ROLES = [
   'nocturnist signing out', 'teaching service resident',
 ];
 
+
+/**
+ * Whether anything in the chart says this patient is diabetic.
+ *
+ * Read from the written history rather than sampled, so the fingerstick and the
+ * problem list cannot contradict each other.
+ */
+function isDiabetic(history: string[]): boolean {
+  return history.some((line) => /diabet/i.test(line));
+}

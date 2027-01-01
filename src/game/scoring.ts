@@ -115,10 +115,12 @@ function buildDebrief(patient: PatientRuntime): PatientDebrief {
   const hits = patient.case.expectedOrders
     .filter((id) => satisfied.has(id))
     .map(orderLabel);
-  const misses = graded
-    ? patient.case.expectedOrders.filter((id) => !satisfied.has(id)).map(orderLabel)
-    : [];
   const placed = new Set(patient.orders.map((o) => o.orderId));
+  const misses = graded
+    ? patient.case.expectedOrders
+      .filter((id) => !satisfied.has(id) && !isSuperseded(id, placed))
+      .map(orderLabel)
+    : [];
   const harms = (patient.case.contraindicatedOrders ?? [])
     .filter((id) => placed.has(id))
     .map(orderLabel);
@@ -186,6 +188,16 @@ function outcomeTone(patient: PatientRuntime): 'good' | 'mixed' | 'bad' {
   }
   if (patient.messages.some((m) => m.authorName === 'Code blue')) return 'mixed';
   return 'good';
+}
+
+/**
+ * Whether the night overtook this order.
+ *
+ * See `OrderDef.supersededBy`: an expectation that the course of the shift made
+ * meaningless is dropped rather than scored, in either direction.
+ */
+function isSuperseded(id: string, placed: Set<string>): boolean {
+  return (ORDER_BY_ID[id]?.supersededBy ?? []).some((other) => placed.has(other));
 }
 
 function orderLabel(id: string): string {

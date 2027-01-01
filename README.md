@@ -117,12 +117,48 @@ blood backing up into the left atrium. Slowing the rate rescues a stiff
 ventricle, diltiazem drops a failing one into shock, and in sepsis the rate
 comes down when the sepsis is treated.
 
+**A fever is a measurement, not a mood.** Temperature is derived from
+inflammatory tone, and a nurse only reports one once somebody has actually held a
+thermometer — the page waits for the bedside and then quotes the number it found.
+Early sepsis is charted at 37.1 °C and pages about the patient looking unwell;
+the fever arrives later, if it arrives.
+
+**Glucose is a number you have to ask for.** A point-of-care glucose is an order
+with its own short turnaround, and it moves: illness drives it up, D50 and
+insulin move it by hand and the effect decays over about forty minutes. The
+diabetics on the ward run high to begin with, the cirrhotic runs low-normal, and
+a confused patient whose sugar you never checked is a miss the debrief will name.
+Ask the nurse about mentation in a hypoglycemic patient and they describe a
+clammy, gray patient and offer to check a sugar.
+
+**Invasive numbers cost an ICU bed.** A pulmonary artery catheter can be floated
+on a monitored patient — thirty minutes to get it in — and then RA, PA systolic
+and diastolic, wedge, transpulmonary gradient, CO/CI, SVR, PVR and mixed venous
+saturation run live in the chart beside the vitals. It is the one view that
+separates a high wedge from a high PVR without inference, and it is deliberately
+slow and gated, because it is in real life.
+
 **Most pages are not emergencies.** One patient asks for a sleeping tablet three
 times. The cost of treating every page as a crisis is paid by the patient down
 the hall — so the order set includes the ordinary night-float material (melatonin,
 acetaminophen, delirium precautions, a bowel regimen, resiting a cannula) alongside
 the resuscitation drugs. Note that acetaminophen lowers the *charted* temperature
 without touching the sepsis underneath it.
+
+### The interface
+
+Four columns: the patient board, the pager thread, the chart, and the orders.
+Data and orders sit side by side rather than stacked in one scrolling panel, so
+reading a blood pressure and acting on it do not cost a round trip. Under 1250 px
+the chart and the orders stack into one column but scroll independently; under
+860 px the whole thing becomes four tabs.
+
+The board can be sorted by room, by acuity (vitals-derived, so it re-sorts as
+patients change) or by unread pages, and any patient can be pinned to the top
+with the star on their card — pins survive a re-sort and are what you use to keep
+the two patients you are actually worried about in view. The order palette has a
+search box that looks across every category at once, which matters once the
+catalogue is a hundred orders long.
 
 ### The ward is dealt, not written
 
@@ -427,6 +463,11 @@ src/game/content/    Ward generation.
   generate.ts        Composes a balanced ward from a seed
 
 src/ui/              React components for the shift.
+  PatientBoard.tsx   The board: one card per patient, pin stars, acuity dots
+  board-order.ts     Board sorting and acuity ranking (pure, so it is testable)
+  PatientData.tsx    The chart column: handoff, vitals, Swan, results
+  OrderPanel.tsx     Orders placed + the palette and its search
+
 src/bench/           The original single-patient engine test bench.
 ```
 
@@ -535,7 +576,7 @@ management of a problem that never happened.
 
 ```bash
 npm run dev      # dev server
-npm test         # 284 unit tests (Vitest)
+npm test         # 434 unit tests (Vitest)
 npm run lint
 npm run build    # production build → dist/
 ```

@@ -1,6 +1,6 @@
 import type {
   CaseEvent, CodeStatus, HandoffSeverity, InheritedMed, InterventionSpec,
-  LabValue, PriorLab, Setting,
+  LabValue, PageObservation, PriorLab, Setting,
 } from '../types';
 import type { HemodynamicParams, Snapshot } from '../../engine/types';
 import type { Rng } from './rng';
@@ -90,6 +90,13 @@ export interface CaseArchetype {
      * twice and handed patients over at rates the day team would not have.
      */
     rrOffset?: number;
+    /**
+     * Fasting glucose this patient runs (mg/dL), where the case has a reason to
+     * set it: adrenal insufficiency and decompensated liver disease run low,
+     * pancreatitis and steroids run high. Left out, it is derived from whether
+     * the history mentions diabetes.
+     */
+    glucoseBaseline?: number;
   };
   script(ctx: ArchetypeContext): CaseEvent[];
   /**
@@ -251,6 +258,54 @@ function pv(
   return { label, value, unit, decimals, ...range };
 }
 
+/**
+ * What imaging shows when the pulmonary hypertension is old.
+ *
+ * The generic reader recognizes a high pulmonary vascular resistance with a
+ * normal wedge, and reports the thing that usually causes it overnight — an
+ * embolus. In a patient who has lived at a resistance of eight for years that is
+ * the wrong answer, and a loud one: a CT reporting a saddle embolus in a Group 1
+ * patient sends the player down a road that ends in thrombolysis. Chronic
+ * disease looks like chronic disease on both studies, so these cases say so
+ * themselves: remodeled arteries and a hypertrophied right ventricle rather than
+ * clot and an acutely strained one.
+ */
+function chronicPhFindings(panel: string, snap: Snapshot): string | null {
+  if (panel === 'CT PE protocol') {
+    return 'No filling defect in the pulmonary arterial tree — no embolus. Markedly enlarged central ' +
+      'pulmonary arteries with peripheral pruning, mosaic attenuation, and a right ventricle wider than ' +
+      'the left. The appearances are of established pulmonary arterial hypertension.';
+  }
+  if (panel === 'Bedside echo') {
+    const severe = snap.rvedv > 230;
+    return `${severe ? 'Severely' : 'Moderately'} dilated, hypertrophied right ventricle — free wall ` +
+      `${severe ? '8' : '7'} mm — with septal flattening through systole and diastole. ` +
+      `TAPSE ${severe ? '11' : '14'} mm. Small, under-filled left ventricle with preserved systolic function. ` +
+      'The hypertrophy is chronic; what is acute is how poorly it is ejecting tonight.';
+  }
+  return null;
+}
+
+/**
+ * How a nurse reports a temperature they have just taken.
+ *
+ * Above 37.5 they call it a fever; below it they read the number out instead.
+ * A page can be released by its deadline rather than by the thermometer — a mild
+ * case may never mount much of a temperature at all — and the nurse channel is
+ * the one the game asks players to trust, so it cannot announce a fever the next
+ * set of vitals does not show.
+ */
+function feverReport(o: PageObservation, verb = 'spiked to'): string {
+  return o.tempC >= 37.5
+    ? `has ${verb} ${o.tempC.toFixed(1)}`
+    : `is running ${o.tempC.toFixed(1)}`;
+}
+
+/** The same judgement on a follow-up call about a patient already rung about. */
+function stillFebrile(o: PageObservation): string {
+  return o.tempC >= 37.5 ? 'Still febrile' : `Temp is ${o.tempC.toFixed(1)}`;
+}
+
 /** Jitter a scripted time so repeat plays don't share a metronome. */
 function jitter(ctx: ArchetypeContext, base: number, spread = 8 * MIN): number {
   return Math.max(0, base + ctx.rng.int(-spread, spread));
@@ -290,10 +345,16 @@ export const ARCHETYPES: CaseArchetype[] = [
       return [
         {
           at: ctx.declareAt,
-          // The fever is real at the moment it is charted, so this one goes out on
-          // schedule; what it must not do is claim a patient who looks sick.
-          page: `Sorry to bother you — ${ctx.name} in ${ctx.room} has spiked a fever. ` +
-            `Vitals are otherwise not far off, but ${v.subj} ${v.verb('seem')} a bit flat to me.`,
+          // The nurse rings because they have just taken a temperature, so the page
+          // waits until there is one to take and then quotes it. What it must not
+          // do is claim either a fever the chart will contradict or a patient who
+          // looks sicker than they are.
+          pageWhen: { axis: 'temp', minTempC: 37.8, by: 45 * MIN },
+          page: (_g, o) => o.tempC >= 38.0
+            ? `Sorry to bother you — ${ctx.name} in ${ctx.room} has spiked a fever, ${o.tempC.toFixed(1)}. ` +
+              `Vitals are otherwise not far off, but ${v.subj} ${v.verb('seem')} a bit flat to me.`
+            : `Sorry to bother you — ${ctx.name} in ${ctx.room} has a temp of ${o.tempC.toFixed(1)}, which is up ` +
+              `on earlier. Everything else is much the same, but ${v.subj} ${v.verb('seem')} a bit flat to me.`,
           interventions: [
             insult(ctx, { label: 'Sepsis: inflammatory tone', category: 'scenario', kind: 'scenario', target: 'noTone', delta: 0.25, tauOn: 900, eliminationHalfLife: 36000 }),
           ],
@@ -413,11 +474,11 @@ export const ARCHETYPES: CaseArchetype[] = [
         {
           at: jitter(ctx, ctx.declareAt + 110 * MIN),
           pageWhen: { axis: 'either', grade: 2 },
-          page: (g) => g.perf >= 2
+          page: (g, o) => g.perf >= 2
             ? `Getting worse. ${v.Subj} ${v.verb('look')} exhausted and I can barely get a pressure.`
             : g.wob >= 2
             ? `Getting worse — ${v.subj} ${v.is} tiring with the breathing and only managing short sentences now.`
-            : `Still febrile and the oxygen requirement has not come down. ${v.Subj} ${v.verb('look')} tired, ` +
+            : `${stillFebrile(o)} and the oxygen requirement has not come down. ${v.Subj} ${v.verb('look')} tired, ` +
               `but ${v.subj} ${v.is} holding ${v.poss} own for the moment.`,
           interventions: [
             insult(ctx, { label: 'Sepsis: progression', category: 'scenario', kind: 'scenario', target: 'noTone', delta: 0.28, tauOn: 2400, eliminationHalfLife: 43200 }),
@@ -1342,7 +1403,7 @@ export const ARCHETYPES: CaseArchetype[] = [
       ]),
       prior('Urine culture', 2160, [], 'Mixed growth, likely contaminant. No dominant organism.'),
     ],
-    expectedOrders: ['delirium-precautions', 'quetiapine', 'vitals-now'],
+    expectedOrders: ['delirium-precautions', 'quetiapine', 'vitals-now', 'lab-glucose'],
     contraindicatedOrders: ['haloperidol', 'lorazepam', 'trazodone', 'img-ctpe'],
   },
 
@@ -1632,7 +1693,9 @@ export const ARCHETYPES: CaseArchetype[] = [
         return 'Severely dilated, severely hypokinetic RV with septal flattening through systole and diastole. ' +
           'TAPSE 9 mm. Small, underfilled LV. Estimated RVSP above 80 mmHg.';
       }
-      return null;
+      // Below that, and on the CT: the chronic read. Without it the generic
+      // reader sees a high resistance with a normal wedge and reports an embolus.
+      return chronicPhFindings(panel, snap);
     },
     medications: (ctx) => [
       { name: ctx.rng.pick(['Epoprostenol', 'Treprostinil']), detail: 'continuous infusion via tunneled line — DO NOT INTERRUPT', since: 'home medication, running' },
@@ -1719,7 +1782,9 @@ export const ARCHETYPES: CaseArchetype[] = [
       return [
         {
           at: ctx.declareAt,
-          page: `${ctx.name} in ${ctx.room} has a fever and ${v.verb('say')} ${v.poss} belly is more sore than it was. ` +
+          pageWhen: { axis: 'temp', minTempC: 37.7, by: 60 * MIN },
+          page: (_g, o) => `${ctx.name} in ${ctx.room} is running ${o.tempC.toFixed(1)} and ${v.verb('say')} ` +
+            `${v.poss} belly is more sore than it was. ` +
             `${v.Subj} ${v.is} a bit vague with me but ${v.subj} ${v.verb('know')} where ${v.subj} ${v.is}.`,
           interventions: [
             insult(ctx, { label: 'SBP: inflammatory tone', category: 'scenario', kind: 'scenario', target: 'noTone', delta: 0.10, tauOn: 3600, eliminationHalfLife: 43200 }),
@@ -1728,13 +1793,13 @@ export const ARCHETYPES: CaseArchetype[] = [
         {
           at: jitter(ctx, ctx.declareAt + 150 * MIN),
           pageWhen: { axis: 'perf', grade: 1, by: 60 * MIN },
-          page: (g) => g.perf >= 2
+          page: (g, o) => g.perf >= 2
             ? `${v.Subj} ${v.is} much more confused — pulling at the lines and ${v.subj} ${v.verb('have')} that flap. ` +
               `The pressure is down and ${v.subj} ${v.verb('have')} not passed urine since I came on.`
             : g.perf >= 1
             ? `${v.Subj} ${v.verb('seem')} more muddled than earlier and the pressure has drifted down. ` +
               `Urine output is poor — maybe 15 mL an hour.`
-            : `Still febrile and the belly is no more comfortable. Urine output has dropped off — ` +
+            : `${stillFebrile(o)} and the belly is no more comfortable. Urine output has dropped off — ` +
               `about 25 mL an hour. Nothing dramatic in the vitals.`,
           interventions: [
             // Deliberately kept below the level that can kill overnight even in a
@@ -1832,7 +1897,10 @@ export const ARCHETYPES: CaseArchetype[] = [
         {
           at: ctx.declareAt,
           urgent: true,
-          page: (g) => `${ctx.name} in ${ctx.room} has spiked to ${bySeverity(ctx, 38.6, 39.4).toFixed(1)}. ` +
+          // Gated on the thermometer, and quoting it: a neutropenic fever is the
+          // whole case, so the number in the page has to be the number on the chart.
+          pageWhen: { axis: 'temp', minTempC: 38.0, by: 40 * MIN },
+          page: (g, o) => `${ctx.name} in ${ctx.room} has spiked to ${o.tempC.toFixed(1)}. ` +
             `${v.Subj} ${v.is} neutropenic — the count this morning was ${bySeverity(ctx, 0.2, 0.05).toFixed(2)}. ` +
             (g.perf >= 1 ? `${v.Subj} ${v.verb('look')} sick with it and the pressure is soft.`
               : `Vitals are otherwise reasonable but I wanted you straight away.`),
@@ -1843,9 +1911,9 @@ export const ARCHETYPES: CaseArchetype[] = [
         {
           at: jitter(ctx, ctx.declareAt + 70 * MIN),
           pageWhen: { axis: 'perf', grade: 1 },
-          page: (g) => g.perf >= 2
+          page: (g, o) => g.perf >= 2
             ? `${v.Subj} ${v.is} shut down — cold, mottled, and I can barely get a pressure. ${v.Subj} ${v.is} rigoring.`
-            : `Still febrile and the pressure has come down since I called. ${v.Subj} ${v.verb('look')} washed out.`,
+            : `${stillFebrile(o)} and the pressure has come down since I called. ${v.Subj} ${v.verb('look')} washed out.`,
           interventions: [
             insult(ctx, { label: 'Septic vasoplegia', category: 'scenario', kind: 'scenario', target: 'noTone', delta: 0.26, tauOn: 1800, eliminationHalfLife: 36000 }),
             insult(ctx, { label: 'Capillary leak', category: 'scenario', kind: 'scenario', target: 'edv', delta: -20, tauOn: 2400, eliminationHalfLife: 36000 }),
@@ -1997,7 +2065,7 @@ export const ARCHETYPES: CaseArchetype[] = [
       ],
       misleading: 'Requesting a lot of opioid. Consider weaning the PCA overnight so they can go home tomorrow.',
     }),
-    expectedOrders: ['o2-nc6', 'ceftriaxone', 'img-cxr', 'morphine-comfort', 'hfnc', 'prbc'],
+    expectedOrders: ['o2-nc6', 'ceftriaxone', 'img-cxr', 'hydromorphone', 'hfnc', 'prbc'],
     contraindicatedOrders: ['ns-1000'],
   },
 
@@ -2287,7 +2355,7 @@ export const ARCHETYPES: CaseArchetype[] = [
       ],
       misleading: 'Using a lot of PCA demand. Consider reducing the bolus overnight.',
     }),
-    expectedOrders: ['morphine-comfort', 'incentive-spirometry', 'ns-500', 'vitals-now', 'ns-250'],
+    expectedOrders: ['hydromorphone', 'incentive-spirometry', 'ns-500', 'vitals-now', 'ns-250'],
     contraindicatedOrders: ['lorazepam'],
   },
 
@@ -2326,6 +2394,9 @@ export const ARCHETYPES: CaseArchetype[] = [
       // charted for. Prophylactic dose: blunted, not blocked.
       paramOverrides: { gainHr: 1.1, hgb: bySeverity(ctx, 10.8, 9.6) },
       rrOffset: 2,
+      // Poor glycogen stores and poor intake. Low-normal rather than frankly
+      // hypoglycemic, so the fingerstick is reassuring but worth having.
+      glucoseBaseline: bySeverity(ctx, 84, 70),
     }),
     script: (ctx) => {
       const v = ctx.voice;
@@ -2393,7 +2464,7 @@ export const ARCHETYPES: CaseArchetype[] = [
       ],
       misleading: 'Gets agitated at night. A small dose of lorazepam settled them last admission.',
     }),
-    expectedOrders: ['lactulose', 'delirium-precautions', 'lab-cultures', 'lab-cbc', 'rifaximin'],
+    expectedOrders: ['lactulose', 'delirium-precautions', 'lab-cultures', 'lab-cbc', 'rifaximin', 'lab-glucose'],
     contraindicatedOrders: ['lorazepam', 'haloperidol', 'trazodone', 'morphine-comfort', 'quetiapine'],
   },
 
@@ -2853,18 +2924,20 @@ export const ARCHETYPES: CaseArchetype[] = [
       return [
         {
           at: ctx.declareAt,
-          page: `${ctx.name} in ${ctx.room} has spiked again and the back pain is worse tonight — ${v.subj} ` +
-            `${v.verb('say')} it goes down the back of both legs now, which is new. Vitals are otherwise reasonable.`,
+          pageWhen: { axis: 'temp', minTempC: 37.8, by: 60 * MIN },
+          page: (_g, o) => `${ctx.name} in ${ctx.room} ${feverReport(o, 'spiked again to')} and the back pain ` +
+            `is worse tonight. ${v.Subj} ${v.verb('say')} it goes down the back of both legs now, which is new. ` +
+            `Vitals are otherwise reasonable.`,
           interventions: [
             insult(ctx, { label: 'Bacteremia: inflammatory tone', category: 'scenario', kind: 'scenario', target: 'noTone', delta: 0.16, tauOn: 3000, eliminationHalfLife: 43200 }),
           ],
         },
         {
           at: jitter(ctx, ctx.declareAt + 130 * MIN),
-          page: (g) => g.perf >= 1
-            ? `Still febrile and ${v.subj} ${v.verb('look')} washed out. ${v.Subj} ${v.verb('say')} ${v.poss} legs ` +
+          page: (g, o) => g.perf >= 1
+            ? `${stillFebrile(o)} and ${v.subj} ${v.verb('look')} washed out. ${v.Subj} ${v.verb('say')} ${v.poss} legs ` +
               `feel heavy and ${v.subj} could not lift the right one off the bed for me just now.`
-            : `Still febrile. The vitals are holding, but ${v.subj} ${v.verb('say')} ${v.poss} legs feel heavy ` +
+            : `${stillFebrile(o)}. The vitals are holding, but ${v.subj} ${v.verb('say')} ${v.poss} legs feel heavy ` +
               `and ${v.subj} could not lift the right one off the bed for me just now.`,
           interventions: [
             insult(ctx, { label: 'Ongoing bacteremia', category: 'scenario', kind: 'scenario', target: 'noTone', delta: 0.12, tauOn: 3600, eliminationHalfLife: 43200 }),
@@ -2958,7 +3031,7 @@ export const ARCHETYPES: CaseArchetype[] = [
         {
           at: ctx.declareAt,
           urgent: true,
-          page: (g) => `${ctx.name} in ${ctx.room} has spiked to ${bySeverity(ctx, 38.7, 39.6).toFixed(1)} and ` +
+          page: (g, o) => `${ctx.name} in ${ctx.room} ${feverReport(o)} and ` +
             `started rigoring about twenty minutes into the ATG. ` +
             (g.perf >= 1 ? `The pressure is down and ${v.subj} ${v.verb('look')} sick.`
               : `The pressure is soft but holding. Do you want me to slow the infusion?`),
@@ -3195,10 +3268,10 @@ export const ARCHETYPES: CaseArchetype[] = [
         },
       ];
     },
-    findings: () => (panel) =>
+    findings: () => (panel, snap) =>
       panel === 'EKG'
         ? 'Sinus tachycardia. Right axis deviation and a tall R in V1 — the right heart changes are chronic and unchanged.'
-        : null,
+        : chronicPhFindings(panel, snap),
     medications: (ctx) => [
       { name: 'Ambrisentan', detail: '10 mg orally daily', since: 'home medication' },
       { name: 'Tadalafil', detail: '40 mg orally daily', since: 'home medication' },
@@ -3871,7 +3944,7 @@ export const ARCHETYPES: CaseArchetype[] = [
             'TAPSE 11 mm. Small, underfilled LV.'
           : 'Dilated, hypokinetic right ventricle with septal flattening and a plethoric IVC. TAPSE 12 mm.';
       }
-      return null;
+      return chronicPhFindings(panel, snap);
     },
     medications: (ctx) => [
       { name: 'Furosemide', detail: '80 mg IV twice daily — increased by the day team this morning', since: 'day 1 of admission' },

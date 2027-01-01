@@ -288,7 +288,7 @@ export function derive(
     'compensated';
 
   return {
-    emaxEffective, sv: svLoaded, co: coLoaded, map, rvSv, rvCo, mPAP, pcwp,
+    emaxEffective, edvEffective, sv: svLoaded, co: coLoaded, map, rvSv, rvCo, mPAP, pcwp,
     qsQtEffective: effectiveQsQt, spO2, paO2, svO2, pH, pHMetabolic, pHPenalty, hco3, be, cardiovascularStatus,
     ve: vent.ve, veDemand: vent.veDemand, veCapacity: vent.veCapacity, va: vent.va,
     rr: vent.rr, vt: vent.vt, vdVt: vent.vdVt,

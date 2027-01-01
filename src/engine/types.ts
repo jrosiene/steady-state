@@ -143,6 +143,18 @@ export interface DerivedValues {
   // --- Systemic ---
   /** Effective LV maximal elastance after noTone and acidosis penalties (functional contractility). */
   emaxEffective: number;
+  /**
+   * End-diastolic volume the ventricle actually reaches (mL).
+   *
+   * `edv` is the volume the circulation is loading it with; this is what is in
+   * the chamber when it closes, after the rate-dependent loss of filling time,
+   * the lost atrial kick in fibrillation, and any septal intrusion from a
+   * distended right ventricle. It is what an echo would measure, and the
+   * denominator of an honest ejection fraction: a fast heart ejects a smaller
+   * stroke volume from a smaller chamber, which is not the same event as a
+   * failing one ejecting less from the same chamber.
+   */
+  edvEffective: number;
   /** LV stroke volume (mL). */
   sv: number;
   /** Cardiac output (L/min). HR × SV / 1000. */

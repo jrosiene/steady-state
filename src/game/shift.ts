@@ -6,7 +6,7 @@ import { stepPhysics, WARD_PHYSICS_DT } from './physics';
 import { generateWard, DEFAULT_ACUITY } from './content/generate';
 import { makeRng, type Rng } from './content/rng';
 import { ORDER_BY_ID, O2_LABEL_PREFIX } from './orders';
-import { assessAppearance, chartVitals, resolveLabPanel, clockTime, type Gestalt } from './clinical';
+import { assessAppearance, chartVitals, temperature, glucose, resolveLabPanel, clockTime, type Gestalt } from './clinical';
 import { answerQuestion, vitalsConcern, NURSE_QUESTIONS } from './nurse';
 import { attendingAdvice, specialtyAdvice } from './consults';
 import { ordersSatisfiedBy } from './scoring';
@@ -69,6 +69,14 @@ const NOTICE_INTERVAL_SHOCK = 45 * 60;
  * arriving at realistic speed could ever catch.
  */
 const TAU_HGB = 1800;
+
+/**
+ * Time constant for a glucose pushed off its baseline (seconds).
+ *
+ * Forty minutes: an amp of dextrose is most of the way gone inside the hour, and
+ * a correction dose of insulin is still working after it.
+ */
+const TAU_GLUCOSE = 2400;
 
 /** One ACLS cycle: rhythm check to rhythm check. */
 const CODE_CYCLE_SEC = 2 * 60;
@@ -200,6 +208,12 @@ export class ShiftEngine {
           const alpha = 1 - Math.exp(-step / TAU_HGB);
           p.params = { ...p.params, hgb: p.params.hgb + (p.hgbTarget - p.params.hgb) * alpha };
         }
+
+        // Dextrose and insulin wear off, and the illness underneath is still
+        // setting the glucose when they have.
+        if (Math.abs(p.glucoseDelta) > 0.5) {
+          p.glucoseDelta *= Math.exp(-step / TAU_GLUCOSE);
+        }
       }
     }
 
@@ -265,6 +279,16 @@ export class ShiftEngine {
   private tempOffsetFor(p: PatientRuntime): number {
     const base = p.case.tempOffset ?? 0;
     return this.time < p.antipyreticUntil ? base - 0.9 : base;
+  }
+
+  /**
+   * Capillary glucose for this patient right now (mg/dL).
+   *
+   * Baseline from the case, the counter-regulatory response from the current
+   * inflammatory tone, and whatever dextrose or insulin is still on board.
+   */
+  glucoseFor(p: PatientRuntime): number {
+    return glucose(this.snapshot(p), p.case.glucoseBaseline, p.glucoseDelta);
   }
 
   /**
@@ -347,7 +371,9 @@ export class ShiftEngine {
   private drainPendingPages(p: PatientRuntime) {
     if (p.pendingPages.length === 0) return;
 
-    const gestalt = assessAppearance(this.snapshot(p), p.case.baselineDrive);
+    const snap = this.snapshot(p);
+    const gestalt = assessAppearance(snap, p.case.baselineDrive);
+    const tempC = temperature(snap, this.tempOffsetFor(p));
     const still: { event: number; sendBy: number }[] = [];
 
     for (const pending of p.pendingPages) {
@@ -356,14 +382,23 @@ export class ShiftEngine {
       const grade = trigger.axis === 'wob' ? gestalt.wob
         : trigger.axis === 'perf' ? gestalt.perf
         : trigger.axis === 'sed' ? gestalt.sed
+        : trigger.axis === 'temp' ? 0
         : Math.max(gestalt.wob, gestalt.perf, gestalt.sed);
 
-      if (grade < (trigger.grade ?? 1) && this.time < pending.sendBy) {
+      // A page about a temperature waits for the temperature; one about the
+      // bedside waits for the bedside; one with both conditions waits for both.
+      const bedsideReady = trigger.axis === 'temp' || grade >= (trigger.grade ?? 1);
+      const tempReady = trigger.minTempC === undefined || tempC >= trigger.minTempC;
+
+      if ((!bedsideReady || !tempReady) && this.time < pending.sendBy) {
         still.push(pending);
         continue;
       }
-      // Urgency is what the nurse finds, not what the script hoped for.
-      this.sendPage(p, ev.page!, grade >= 2, gestalt);
+      // Urgency is what the nurse finds, not what the script hoped for — unless
+      // the script says the call is urgent whatever the bedside looks like, which
+      // is true of the findings that are emergencies at the moment of measurement
+      // rather than at the moment they declare themselves.
+      this.sendPage(p, ev.page!, ev.urgent === true || grade >= 2, gestalt, tempC);
     }
 
     p.pendingPages = still;
@@ -374,10 +409,14 @@ export class ShiftEngine {
     page: NonNullable<CaseEvent['page']>,
     urgent: boolean,
     gestalt?: Gestalt,
+    tempC?: number,
   ) {
     const body = typeof page === 'string'
       ? page
-      : page(gestalt ?? assessAppearance(this.snapshot(p), p.case.baselineDrive));
+      : page(
+        gestalt ?? assessAppearance(this.snapshot(p), p.case.baselineDrive),
+        { tempC: tempC ?? temperature(this.snapshot(p), this.tempOffsetFor(p)) },
+      );
 
     this.post(p, 'nurse', p.case.nurse, body, 'page', urgent);
     p.lastPageAt = this.time;
@@ -525,6 +564,7 @@ export class ShiftEngine {
         this.time,
         nextId('lab'),
         p.case.findings,
+        this.glucoseFor(p),
       );
       p.labs.push(result);
       this.post(p, 'system', 'Results', formatLab(result), 'result', isCriticalResult(result));
@@ -612,7 +652,7 @@ export class ShiftEngine {
       });
     }
 
-    if (order.leadTimeSec > 0 || order.startsMonitoring || order.raisesHgb || order.o2Device
+    if (order.leadTimeSec > 0 || order.startsMonitoring || order.startsSwan || order.raisesHgb || order.o2Device
         || orderId === 'vitals-now') {
       p.pendingEffects.push({ at: effectiveAt, orderId });
     } else {
@@ -640,6 +680,7 @@ export class ShiftEngine {
 
     if (order.o2Device) p.o2Device = order.o2Device;
     if (order.startsMonitoring) p.monitored = true;
+    if (order.startsSwan) p.swan = true;
     if (order.holds) {
       // Crossed off the list the player is reading, so the chart tells the truth
       // about what is actually running.
@@ -658,6 +699,9 @@ export class ShiftEngine {
     }
     if (order.raisesHgb) {
       p.hgbTarget = Math.min(18, p.hgbTarget + order.raisesHgb);
+    }
+    if (order.glucoseDelta) {
+      p.glucoseDelta += order.glucoseDelta;
     }
 
     switch (orderId) {
@@ -1159,6 +1203,7 @@ function createRuntime(c: PatientCase): PatientRuntime {
     status: 'stable',
     hgbTarget: params.hgb,
     monitored: false,
+    swan: false,
     o2Device: c.stateOverrides?.fiO2 && c.stateOverrides.fiO2 > 0.21 ? '2L NC' : 'RA',
     lastVitals: null,
     labs: [],
@@ -1169,6 +1214,7 @@ function createRuntime(c: PatientCase): PatientRuntime {
     pendingMessages: [],
     unread: 0,
     antipyreticUntil: -Infinity,
+    glucoseDelta: 0,
     lastReadAt: 0,
     firedEvents: [],
     pendingPages: [],

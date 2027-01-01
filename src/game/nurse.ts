@@ -1,6 +1,6 @@
 import type { Snapshot } from '../engine/types';
 import type { PatientRuntime, Vitals } from './types';
-import { assessAppearance, describeAppearance, respiratoryRate } from './clinical';
+import { assessAppearance, describeAppearance, respiratoryRate, glucose } from './clinical';
 
 /**
  * Questions the player can put to the nurse.
@@ -40,6 +40,18 @@ export function answerQuestion(
 
     case 'mental': {
       if (snap.cardiovascularStatus === 'arrest') return 'Unresponsive. No pulse.';
+      // Before anything else. A low sugar is the one cause of confusion that is
+      // reversible in five minutes, and the nurse at the bedside is the person
+      // who can see the sweat.
+      const sugar = glucose(snap, patient.case.glucoseBaseline, patient.glucoseDelta);
+      if (sugar < 45) {
+        return `Not right at all — clammy, gray, and ${v.subj} ${v.isnt} answering me properly. ` +
+          `Do you want me to check a sugar?`;
+      }
+      if (sugar < 60) {
+        return `Muddled, and ${v.subj} ${v.is} sweaty with it. ${v.Subj} ${v.verb('keep')} losing the thread. ` +
+          `I can do a fingerstick if you want one.`;
+      }
       // Sedation first: a narcotized patient is the one whose pressure is fine,
       // and every perfusion branch below would call them alert.
       const slow = snap.rr < 10 ? ` Breathing about ${Math.round(snap.rr)} a minute.` : '';
