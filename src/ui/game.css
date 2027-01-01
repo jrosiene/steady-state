@@ -108,7 +108,12 @@ select.ctrl { padding: 6px 8px; }
 .workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 290px minmax(0, 1fr) 380px;
+  /*
+    Four columns: the list, the conversation, what is known, and what can be
+    done about it. The last two were one column, and a player spent the night
+    scrolling between the vitals at its top and the order palette at its bottom.
+  */
+  grid-template-columns: 280px minmax(0, 1fr) 320px 330px;
   min-height: 0;
 }
 
@@ -187,6 +192,48 @@ select.ctrl { padding: 6px 8px; }
 }
 
 .pc-age { font-size: 10.5px; color: var(--text-faint); margin-top: 3px; }
+
+/*
+  The card and its pin share a row. The pin cannot live inside the card, because
+  a button inside a button is not a thing a browser will render, and the card has
+  to stay a button: it is what the player clicks forty times a night.
+*/
+.patient-row { position: relative; }
+.patient-row.pin-boundary { border-bottom: 2px solid var(--border); }
+
+.pin-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: transparent;
+  border: none;
+  color: var(--border);
+  font-size: 13px;
+  line-height: 1;
+  padding: 4px 5px;
+  border-radius: 4px;
+  opacity: 0;
+}
+.patient-row:hover .pin-btn, .pin-btn:focus-visible { opacity: 1; }
+.pin-btn:hover { color: var(--text-dim); background: var(--panel-2); }
+.pin-btn.pinned { opacity: 1; color: var(--accent); }
+
+/* A pin is a small target; on a touch screen it has to be a visible one. */
+@media (hover: none) {
+  .pin-btn { opacity: 1; padding: 8px 9px; }
+}
+
+/* Sort control in a column head, sized to sit in it without growing it. */
+.head-select {
+  background: var(--panel-2);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 10.5px;
+  text-transform: none;
+  letter-spacing: 0;
+}
 
 .badge {
   font-size: 10px;
@@ -391,6 +438,36 @@ select.ctrl { padding: 6px 8px; }
 .lab-impression { font-size: 12px; line-height: 1.5; color: var(--text-dim); }
 
 /* ─── Orders ─────────────────────────────────────────────────────────────── */
+
+/*
+  Search across every category at once. The categories are a way of browsing an
+  order set you do not know; the search box is for the player who knows exactly
+  what they want and should not have to remember which tab it is filed under.
+*/
+.order-search {
+  width: 100%;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 7px 9px;
+  font-size: 12.5px;
+  margin-bottom: 8px;
+}
+.order-search:focus { outline: none; border-color: var(--accent-dim); }
+.order-search::placeholder { color: var(--text-faint); }
+
+.order-search-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-bottom: 9px;
+}
+
+/* Nine numbers rather than six, in the same space. */
+.swan-grid { grid-template-columns: repeat(3, 1fr); }
 
 .order-tabs {
   display: flex;
@@ -807,8 +884,20 @@ select.ctrl { padding: 6px 8px; }
 /* Hidden on desktop, where all three columns are visible at once. */
 .tabbar { display: none; }
 
-@media (max-width: 1150px) {
-  .workspace { grid-template-columns: 220px minmax(0, 1fr) 320px; }
+/*
+  Not enough width for four columns, but still too much for one. The chart and
+  the orders stack into the same third column, each scrolling on its own, which
+  keeps what the earlier layout got right — both visible at once — without the
+  single long scroll that made them expensive to move between.
+*/
+@media (max-width: 1250px) {
+  .workspace {
+    grid-template-columns: 220px minmax(0, 1fr) 340px;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .column-patients, .column-thread { grid-row: 1 / 3; }
+  .column-data { grid-column: 3; grid-row: 1; border-bottom: 1px solid var(--border); }
+  .column-orders { grid-column: 3; grid-row: 2; }
   .rules, .debrief-cols { grid-template-columns: 1fr; }
 }
 
@@ -822,21 +911,28 @@ select.ctrl { padding: 6px 8px; }
   .workspace {
     /* minmax(0, 1fr), not 1fr — see the min-width note on .column. */
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .column {
     border-right: none;
+    border-bottom: none;
     display: none;
+  }
+  .column-patients, .column-thread, .column-data, .column-orders {
+    grid-row: 1;
+    grid-column: 1;
   }
   .workspace[data-pane='patients'] .column-patients,
   .workspace[data-pane='thread'] .column-thread,
-  .workspace[data-pane='chart'] .column-chart {
+  .workspace[data-pane='chart'] .column-data,
+  .workspace[data-pane='orders'] .column-orders {
     display: flex;
   }
 
   .tabbar {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     flex: 0 0 auto;
     background: var(--panel);
     border-top: 1px solid var(--border);

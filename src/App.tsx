@@ -3,8 +3,10 @@ import { ShiftEngine } from './game/shift';
 import { clockTime } from './game/clinical';
 import { SHIFT_DURATION_SEC } from './game/types';
 import { PatientBoard } from './ui/PatientBoard';
+import { BOARD_SORTS, type BoardSort } from './ui/board-order';
 import { ChatThread } from './ui/ChatThread';
-import { PatientDetail } from './ui/PatientDetail';
+import { PatientData } from './ui/PatientData';
+import { OrderPanel } from './ui/OrderPanel';
 import { Briefing } from './ui/Briefing';
 import { Report } from './ui/Report';
 import EngineBench from './bench/EngineBench';
@@ -46,6 +48,11 @@ export default function App() {
   // where all three are visible at once.
   const [pane, setPane] = useState<MobilePane>('patients');
   const [showBench, setShowBench] = useState(false);
+  // Patients the player has decided to keep at the top of the list, and how the
+  // rest of it is ordered. Both are a view on the ward, not a change to it, so
+  // they live here rather than on the engine.
+  const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set());
+  const [sort, setSort] = useState<BoardSort>('room');
   const [refusal, setRefusal] = useState<string | null>(null);
 
   useEffect(() => {
@@ -112,6 +119,14 @@ export default function App() {
     engine.askQuestion(selected.runtime, questionId);
   };
 
+  const togglePin = (id: string) => {
+    setPinned((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  };
+
   const restart = () => {
     // A fresh seed, so the next night is a different ward rather than a retry —
     // but the same size of list, since that is a preference, not part of the deal.
@@ -122,6 +137,7 @@ export default function App() {
     setPaused(false);
     setRefusal(null);
     setPane('patients');
+    setPinned(new Set());
   };
 
   // Unopened urgent pages, surfaced as a banner so a crashing patient cannot be
@@ -241,8 +257,28 @@ export default function App() {
 
       <div className="workspace" data-pane={pane}>
         <div className="column column-patients">
-          <div className="column-head">Patients ({views.filter((v) => v.runtime.status !== 'died').length})</div>
-          <PatientBoard views={views} selectedId={selectedId} onSelect={selectPatient} />
+          <div className="column-head">
+            <span>Patients ({views.filter((v) => v.runtime.status !== 'died').length})</span>
+            <span className="spacer" />
+            <select
+              className="head-select"
+              value={sort}
+              aria-label="Sort the patient list"
+              onChange={(e) => setSort(e.target.value as BoardSort)}
+            >
+              {BOARD_SORTS.map((s) => (
+                <option key={s.id} value={s.id}>{s.label}</option>
+              ))}
+            </select>
+          </div>
+          <PatientBoard
+            views={views}
+            selectedId={selectedId}
+            pinned={pinned}
+            sort={sort}
+            onSelect={selectPatient}
+            onTogglePin={togglePin}
+          />
         </div>
 
         <div className="column column-thread">
@@ -268,10 +304,19 @@ export default function App() {
           )}
         </div>
 
-        <div className="column column-chart">
-          <div className="column-head">Chart &amp; orders</div>
+        <div className="column column-data">
+          <div className="column-head">Chart</div>
           {selected ? (
-            <PatientDetail view={selected} onOrder={handleOrder} time={engine.time} />
+            <PatientData view={selected} />
+          ) : (
+            <div className="empty">Select a patient.</div>
+          )}
+        </div>
+
+        <div className="column column-orders">
+          <div className="column-head">Orders</div>
+          {selected ? (
+            <OrderPanel view={selected} onOrder={handleOrder} time={engine.time} />
           ) : (
             <div className="empty">Select a patient.</div>
           )}
@@ -301,11 +346,18 @@ export default function App() {
           onClick={() => setPane('chart')}
           disabled={!selected}
         >
-          Chart &amp; orders
+          Chart
+        </button>
+        <button
+          className={`tab${pane === 'orders' ? ' active' : ''}`}
+          onClick={() => setPane('orders')}
+          disabled={!selected}
+        >
+          Orders
         </button>
       </nav>
     </div>
   );
 }
 
-type MobilePane = 'patients' | 'thread' | 'chart';
+type MobilePane = 'patients' | 'thread' | 'chart' | 'orders';

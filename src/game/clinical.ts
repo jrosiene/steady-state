@@ -59,15 +59,53 @@ export function respiratoryRate(snap: Snapshot, rrOffset = 0): number {
   return Math.round(Math.max(0, Math.min(45, snap.rr + rrOffset * awake)));
 }
 
+/** Highest fever the thermoregulatory set-point shift can produce (°C above 36.8). */
+const FEVER_MAX = 2.3;
+/** Inflammatory tone at which half of that fever is present. */
+const FEVER_HALF = 0.3;
+
 /**
  * Core temperature.
  *
  * Fever emerges from the inflammatory mediator tone rather than being scripted,
  * so a patient who becomes septic during the shift also becomes febrile, and a
  * patient whose sepsis is treated defervesces.
+ *
+ * The relation saturates rather than running linearly to the top of the tone
+ * scale. A linear map put the whole febrile range beyond any tone a patient
+ * survives: an early sepsis at a tone of 0.2 charted 37.2, so a nurse ringing to
+ * say someone had spiked a fever was contradicted by the temperature in the same
+ * message, and the only patients who ever read as febrile were the ones already
+ * in shock. Clinically the set-point moves early and then stops — 38.5 is an
+ * ordinary fever, 41 is a rarity — which is a saturating curve, steep at the
+ * bottom of the tone range and flat at the top.
  */
 export function temperature(snap: Snapshot, offsetC = 0): number {
-  return 36.8 + snap.noTone * 2.2 + offsetC;
+  const n = Math.max(0, snap.noTone) ** 1.5;
+  return 36.8 + FEVER_MAX * (n / (n + FEVER_HALF ** 1.5)) + offsetC;
+}
+
+/** Glucose of a well adult with no diabetes (mg/dL). */
+export const GLUCOSE_DEFAULT_BASELINE = 102;
+/** Most the stress response can add (mg/dL). */
+const GLUCOSE_STRESS_MAX = 95;
+/** Inflammatory tone at which half of that is present. */
+const GLUCOSE_STRESS_HALF = 0.35;
+
+/**
+ * Capillary glucose (mg/dL).
+ *
+ * Not a circulatory variable, and deliberately not in the engine: it is assembled
+ * from the patient's own baseline, the counter-regulatory response to whatever is
+ * making them ill, and whatever has been given. That is enough to make the
+ * fingerstick worth asking for — stress hyperglycemia in sepsis, a diabetic who
+ * is running high because of it, and a patient given dextrose or insulin whose
+ * number moves and then drifts back, so one reading is never the answer.
+ */
+export function glucose(snap: Snapshot, baseline = GLUCOSE_DEFAULT_BASELINE, delta = 0): number {
+  const n = Math.max(0, snap.noTone);
+  const stress = GLUCOSE_STRESS_MAX * (n / (n + GLUCOSE_STRESS_HALF));
+  return Math.max(18, baseline + stress + delta);
 }
 
 /** Build the vitals a nurse would chart from the patient's true physiology. */
@@ -273,11 +311,31 @@ export function resolveLabPanel(
    * when the physiology behind them is present. See `PatientCase.findings`.
    */
   caseFindings?: (panel: string, snap: Snapshot) => string | null,
+  /**
+   * Capillary glucose at the moment of the draw, from `glucose()`. Passed in
+   * rather than derived here because it depends on the patient's own baseline
+   * and on what they have been given, neither of which is in the snapshot.
+   */
+  glucoseMgDl = GLUCOSE_DEFAULT_BASELINE,
 ): LabResult {
   const base = { id, panel, drawnAt, resultedAt };
   const specific = caseFindings?.(panel, snap) ?? null;
 
   switch (panel) {
+    case 'Glucose':
+      // Hypoglycemia is the one that kills in the next hour, so the critical flag
+      // is asymmetric: 48 is an emergency, 480 is a problem for the morning.
+      return {
+        ...base,
+        values: [
+          v('Glucose', glucoseMgDl, 'mg/dL', 0, {
+            low: 70,
+            high: 140,
+            critical: glucoseMgDl < 55 || glucoseMgDl > 400,
+          }),
+        ],
+      };
+
     case 'Lactate':
       return {
         ...base,
@@ -337,6 +395,11 @@ export function resolveLabPanel(
           v('Potassium', 4.1 + Math.max(0, 7.35 - snap.pH) * 3.5, 'mEq/L', 1, { low: 3.5, high: 5.1 }),
           v('Chloride', 102, 'mEq/L', 0, { low: 98, high: 107 }),
           v('CO₂', snap.hco3, 'mEq/L', 0, { low: 22, high: 29 }),
+          v('Glucose', glucoseMgDl, 'mg/dL', 0, {
+            low: 70,
+            high: 140,
+            critical: glucoseMgDl < 55 || glucoseMgDl > 400,
+          }),
           v('BUN', 18 + Math.max(0, 75 - snap.map) * 0.5, 'mg/dL', 0, { low: 7, high: 20 }),
           v('Creatinine', creat, 'mg/dL', 2, { high: 1.2, critical: creat > 2.5 }),
         ],
@@ -454,37 +517,192 @@ export function resolveLabPanel(
     }
 
     case 'CT PE protocol': {
-      // A large fixed PVR elevation with a normal wedge is the signature of
-      // mechanical pulmonary arterial obstruction.
-      const pe = snap.pvr > 4 && snap.pcwp < 18;
+      // A large fixed elevation of pulmonary vascular resistance is the signature
+      // of mechanical obstruction. Read from the state variable rather than from
+      // the measured gradient, because hypoxic vasoconstriction raises the latter
+      // in any wet or consolidated lung, and no wedge condition: it used to carry
+      // one, which turned the CT negative at the moment a massive embolus flooded
+      // the lung and drove the wedge up. Cases whose resistance is chronically
+      // high read their own film — see `chronicPhFindings`.
+      const pe = snap.pvr > OBSTRUCTIVE_PVR;
       return {
         ...base,
         values: [],
-        impression: pe
+        impression: specific ?? (pe
           ? 'Large saddle embolus extending into both main pulmonary arteries. RV:LV diameter ratio 1.4 — right heart strain.'
-          : 'No filling defect in the pulmonary arterial tree. No evidence of pulmonary embolism.',
+          : 'No filling defect in the pulmonary arterial tree. No evidence of pulmonary embolism.'),
       };
     }
 
-    case 'Bedside echo': {
-      const rvStrain = snap.rvedv > 190 && snap.mPAP > 28;
-      const lvPoor = snap.emaxEffective < 1.1;
-      let impression: string;
-      if (rvStrain) {
-        impression = 'Severely dilated, hypokinetic right ventricle with septal flattening (D-sign). LV underfilled but hyperdynamic.';
-      } else if (lvPoor) {
-        impression = 'Globally reduced LV systolic function, visually estimated EF 20–25%. Dilated LV. No pericardial effusion.';
-      } else if (snap.edv < 85) {
-        impression = 'Small, hyperdynamic, under-filled left ventricle with near-obliteration in systole. IVC collapses fully — volume responsive.';
-      } else {
-        impression = 'Normal biventricular size and function. No pericardial effusion.';
-      }
-      return { ...base, values: [], impression };
-    }
+    case 'Bedside echo':
+      return { ...base, values: [], impression: specific ?? echoImpression(snap) };
 
     default:
       return { ...base, values: [], impression: specific ?? 'Result unavailable.' };
   }
+}
+
+/**
+ * What a bedside study shows, assembled from the circulation rather than chosen
+ * from a list of pictures.
+ *
+ * The previous version was a four-way else-chain, and it got two things wrong
+ * that a player can see straight through. A patient with a wedge of 25, a
+ * dilated ventricle and an ejection fraction of 30% was reported as "normal
+ * biventricular size and function" whenever their contractility happened to sit
+ * above the threshold — which is the adjacent-to-useless answer on exactly the
+ * case the echo is ordered for. And every dilated right ventricle, however it
+ * came to be dilated, was read with the words that belong to massive embolism,
+ * so a CT that correctly reported no clot looked like a false negative.
+ *
+ * So: three observations, in the order the mechanism puts them, and each one
+ * graded. The ejection fraction is the model's own — forward stroke volume over
+ * end-diastolic volume — rather than a band picked off the contractility
+ * parameter, so what the echo reports and what the circulation is doing cannot
+ * drift apart.
+ */
+/**
+ * Pulmonary vascular resistance (Wood units) above which the obstruction is
+ * mechanical rather than reactive.
+ *
+ * Hypoxic vasoconstriction and graft dysfunction reach the low fours in this
+ * model; clot goes to seven and beyond.
+ */
+const OBSTRUCTIVE_PVR = 4.5;
+
+export function echoImpression(snap: Snapshot): string {
+  // Against the volume the chamber actually reaches, not the volume the
+  // circulation is offering it: a tachycardic patient ejects less from less.
+  const ef = snap.sv / Math.max(40, snap.edvEffective);
+  const tpg = snap.mPAP - snap.pcwp;
+  // PVR by its definition, which is the effective one: it carries the hypoxic
+  // vasoconstriction the state variable does not.
+  const pvrMeasured = tpg / Math.max(1.5, snap.rvCo);
+  // The same predicate the CT reads, so the two studies agree about whether the
+  // pulmonary circulation is mechanically obstructed.
+  const obstructed = snap.pvr > OBSTRUCTIVE_PVR;
+
+  const findings: string[] = [];
+
+  // ── Left ventricle ──
+  const efBand = ef < 0.25 ? '15–20%'
+    : ef < 0.32 ? '25–30%'
+    : ef < 0.42 ? '35–40%'
+    : ef < 0.52 ? '45–50%'
+    : '55–65%';
+  if (ef < 0.42) {
+    const size = snap.edv > 170 ? 'Dilated' : snap.edv > 140 ? 'Mildly dilated' : 'Normal-sized';
+    findings.push(`${size} left ventricle, globally hypokinetic — visually estimated EF ${efBand}.`);
+  } else if (snap.edv < 85) {
+    findings.push('Small, hyperdynamic, under-filled left ventricle with near-obliteration in systole.');
+  } else if (snap.edv > 170) {
+    findings.push(`Dilated left ventricle with preserved systolic function — EF ${efBand}.`);
+  } else {
+    findings.push(`Normal left ventricular size and systolic function — EF ${efBand}.`);
+  }
+
+  // ── Right ventricle ──
+  //
+  // Graded by how far the chamber is past the volume at which the septum starts
+  // to intrude on the left ventricle, which is the same threshold the engine's
+  // interdependence term uses. The words then say what is loading it: clot and
+  // fixed obstruction get the language of acute pressure overload, a hypoxemic
+  // lung gets its own, and a right ventricle dilated behind a high wedge is
+  // named as the passive finding it is.
+  const cause = obstructed
+    ? ' Acute pressure overload.'
+    : snap.pcwp > 20 && pvrMeasured < 3.5
+      ? ' In keeping with the left-sided filling pressures rather than a primary pulmonary process.'
+      : tpg > 14
+        ? ' Pulmonary pressures are elevated with a raised transpulmonary gradient — pressure overload on a vasoconstricted lung.'
+        : '';
+  if (snap.rvedv > 250 || (obstructed && snap.rvedv > 210)) {
+    findings.push(
+      `Severely dilated, hypokinetic right ventricle with septal flattening through systole and diastole (D-sign).${cause}`,
+    );
+  } else if (snap.rvedv > 195) {
+    findings.push(`Dilated right ventricle with septal flattening in diastole.${cause}`);
+  } else if (snap.rvedv > 175) {
+    findings.push(`Mildly dilated right ventricle with preserved free-wall motion.${cause}`);
+  }
+
+  // ── Filling ──
+  if (snap.pcwp > 25) {
+    findings.push('B-lines throughout both lung fields and a plethoric, non-collapsing IVC — filling pressures are high.');
+  } else if (snap.pcwp > 19) {
+    findings.push('B-lines at both bases with a dilated IVC — filling pressures are elevated.');
+  } else if (snap.edv < 90 && snap.pcwp < 10) {
+    findings.push('IVC is slit-like and collapses completely — volume responsive.');
+  }
+
+  if (findings.length === 1 && snap.rvedv <= 175 && snap.pcwp <= 19) {
+    findings.push('Normal right ventricle. No pericardial effusion.');
+  }
+  return findings.join(' ');
+}
+
+/**
+ * Pulmonary arterial compliance (mL/mmHg), for turning RV stroke volume into a
+ * pulmonary pulse pressure. About two and a half times systemic compliance,
+ * which is why a normal PA traces 25/10 around a mean of 15.
+ */
+const PA_COMPLIANCE = 4.0;
+
+/** Resting oxygen consumption per square metre of body surface (mL/min/m²). */
+const VO2_INDEX = 125;
+
+/** Wood units to dyne·s·cm⁻⁵. */
+const WOOD_TO_DYNES = 80;
+
+export interface SwanNumbers {
+  /** Right atrial (central venous) pressure, mmHg. */
+  ra: number;
+  paSystolic: number;
+  paDiastolic: number;
+  paMean: number;
+  /** Pulmonary capillary wedge pressure, mmHg. */
+  pcwp: number;
+  /** Transpulmonary gradient, mmHg — mean PA less wedge. */
+  tpg: number;
+  /** Thermodilution cardiac output, L/min. */
+  co: number;
+  /** Cardiac index, L/min/m². */
+  ci: number;
+  /** Systemic vascular resistance, dyne·s·cm⁻⁵. */
+  svr: number;
+  /** Pulmonary vascular resistance, dyne·s·cm⁻⁵. */
+  pvr: number;
+  /** Mixed venous saturation, %. */
+  svO2: number;
+}
+
+/**
+ * What a pulmonary artery catheter reads.
+ *
+ * Every one of these is a quantity the model already carries; the catheter only
+ * stops the player having to infer it. The two that are assembled rather than
+ * read are the PA waveform, which comes from RV stroke volume over pulmonary
+ * compliance exactly as the cuff reading comes from LV stroke volume over
+ * systemic compliance, and the cardiac index, which is output over a body
+ * surface area taken from the patient's own oxygen consumption.
+ */
+export function swanNumbers(snap: Snapshot, params: HemodynamicParams): SwanNumbers {
+  const pp = Math.max(6, snap.rvSv / PA_COMPLIANCE);
+  const bsa = Math.max(1.2, params.vo2 / VO2_INDEX);
+  const tpg = snap.mPAP - snap.pcwp;
+  return {
+    ra: snap.cvp,
+    paSystolic: snap.mPAP + (2 * pp) / 3,
+    paDiastolic: Math.max(2, snap.mPAP - pp / 3),
+    paMean: snap.mPAP,
+    pcwp: snap.pcwp,
+    tpg,
+    co: snap.co,
+    ci: snap.co / bsa,
+    svr: snap.svr * WOOD_TO_DYNES,
+    pvr: (tpg / Math.max(1.5, snap.rvCo)) * WOOD_TO_DYNES,
+    svO2: snap.svO2 * 100,
+  };
 }
 
 /**

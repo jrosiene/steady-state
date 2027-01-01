@@ -162,6 +162,17 @@ export interface OrderDef {
    */
   covers?: string[];
   /**
+   * Orders that make this one moot once they have been placed.
+   *
+   * The debrief grades against what the case wanted, which is written before the
+   * night happens. Some of those wants stop existing in the course of it: morphine
+   * for air hunger answers a symptom only a breathing patient can have, so telling
+   * a player who intubated that they should also have given it is a checklist
+   * talking, not a colleague. A superseded order is dropped from the misses
+   * rather than counted either way.
+   */
+  supersededBy?: string[];
+  /**
    * Another order that has to have been placed first, with the refusal to give
    * when it has not been.
    *
@@ -187,8 +198,15 @@ export interface OrderDef {
   stops?: string[];
   /** Raises Hgb — handled specially since Hgb is a param, not a state variable. */
   raisesHgb?: number;
+  /**
+   * Moves the capillary glucose by this much (mg/dL), decaying back over about
+   * an hour. Negative for insulin.
+   */
+  glucoseDelta?: number;
   /** Marks the patient as continuously monitored (live vitals). */
   startsMonitoring?: boolean;
+  /** Floats a pulmonary artery catheter — continuous filling and flow numbers. */
+  startsSwan?: boolean;
   /** Changes the charted O2 delivery device. */
   o2Device?: string;
   /**
@@ -263,10 +281,24 @@ export interface PriorLab {
  * A page carrying a trigger is held back until the bedside catches up.
  */
 export interface PageTrigger {
-  /** Which axis of the bedside look this page is about. */
-  axis: 'wob' | 'perf' | 'sed' | 'either';
+  /**
+   * Which axis of the bedside look this page is about.
+   *
+   * `temp` is the thermometer rather than the doorway: a page about a fever waits
+   * for the fever, not for the patient to look unwell.
+   */
+  axis: 'wob' | 'perf' | 'sed' | 'either' | 'temp';
   /** Hold until that axis reaches this grade. Defaults to 1 — visibly not right. */
   grade?: 1 | 2 | 3;
+  /**
+   * Hold until the charted temperature reaches this (°C).
+   *
+   * Inflammatory tone ramps in over fifteen to sixty minutes, and the fever with
+   * it, so a page sent at the instant the insult was applied announced a fever to
+   * a patient whose temperature was still 36.9 — contradicted by the very next
+   * set of vitals. Pages that are about a temperature wait for one.
+   */
+  minTempC?: number;
   /**
    * Send anyway this many sim-seconds after `at`.
    *
@@ -289,6 +321,18 @@ export interface PendingMessage {
   silent: boolean;
 }
 
+/**
+ * What the nurse has in front of them at the moment the page goes out.
+ *
+ * The gestalt is the first argument because most pages are about how the patient
+ * looks; this carries the measurements that a page may need to quote, so that a
+ * nurse who rings about a fever says the number they actually read.
+ */
+export interface PageObservation {
+  /** The temperature that would be charted now (°C), antipyretics included. */
+  tempC: number;
+}
+
 /** A scripted beat in a case's illness trajectory. */
 export interface CaseEvent {
   /** Sim-seconds after shift start when this fires. */
@@ -299,7 +343,7 @@ export interface CaseEvent {
    * Nurse page. Given as a function when the words depend on how the patient
    * looks by the time the call is actually made.
    */
-  page?: string | ((gestalt: Gestalt) => string);
+  page?: string | ((gestalt: Gestalt, obs: PageObservation) => string);
   /**
    * Hold the page until the physiology is visible at the bedside.
    *
@@ -403,6 +447,16 @@ export interface PatientCase {
   stateOverrides?: Partial<HemodynamicState>;
   /** Baseline temperature offset (°C) added to the inflammation-derived temp. */
   tempOffset?: number;
+  /**
+   * Fasting glucose this patient runs when nothing is happening (mg/dL).
+   *
+   * Glucose is not in the circulatory model and does not belong there, but it is
+   * the single most-checked number on a night shift and a covering doctor is
+   * entitled to it. It is carried on the case because it is mostly a property of
+   * the patient — a diabetic on insulin is not the same starting point as someone
+   * who is not — with the acute illness moving it from there.
+   */
+  glucoseBaseline?: number;
   /**
    * Baseline respiratory rate offset (breaths/min).
    *
@@ -565,6 +619,17 @@ export interface PatientRuntime {
   hgbTarget: number;
   /** Continuous telemetry — when true the player sees live vitals. */
   monitored: boolean;
+  /**
+   * A pulmonary artery catheter is in.
+   *
+   * The numbers it gives are ones the model has been computing all along —
+   * filling pressure, transpulmonary gradient, output, mixed venous saturation —
+   * and which the player has otherwise had to infer from a cuff and a
+   * saturation probe. It is not a treatment and it does not change the
+   * physiology; it turns three inferences into three measurements, on the one
+   * patient somebody thought was worth the line.
+   */
+  swan: boolean;
   o2Device: string;
   lastVitals: Vitals | null;
   labs: LabResult[];
@@ -590,6 +655,15 @@ export interface PatientRuntime {
    * own instruments while the inflammatory process carries on underneath.
    */
   antipyreticUntil: number;
+  /**
+   * How far the last dextrose or insulin has pushed the glucose from where the
+   * illness would otherwise have it (mg/dL), decaying back over about an hour.
+   *
+   * Which is the whole reason a fingerstick is worth repeating: an amp of D50
+   * buys a number, not a fix, and insulin given to someone who did not need it
+   * takes the number the other way.
+   */
+  glucoseDelta: number;
   /**
    * Sim-time the player last opened this thread.
    *

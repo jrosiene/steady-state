@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { ShiftEngine, roscChance, causeIsBeingTreated } from '../shift';
 import { ORDER_BY_ID, ORDERS } from '../orders';
-import { assessAppearance, describeAppearance, acuityLabel, resolveLabPanel, type Gestalt } from '../clinical';
+import {
+  assessAppearance, describeAppearance, acuityLabel, resolveLabPanel, temperature,
+  swanNumbers, type Gestalt,
+} from '../clinical';
 import { DEFAULT_PARAMS, DEFAULT_STATE } from '../../engine/constants';
 import { snapshot as computeSnapshot } from '../../engine/hemodynamics';
 import { buildReport, ordersSatisfiedBy } from '../scoring';
@@ -9,7 +12,7 @@ import { ARCHETYPES, ARCHETYPE_BY_ID } from '../content/archetypes';
 import { generateWard, composition, WARD_SIZE } from '../content/generate';
 import { makeRng } from '../content/rng';
 import { makeVoice } from '../content/voice';
-import { NURSE_QUESTIONS } from '../nurse';
+import { NURSE_QUESTIONS, answerQuestion } from '../nurse';
 import { SEVERITY_BANDS, bandOf, insultScale, onsetScale } from '../content/severity';
 import {
   TEST_SEED,
@@ -20,7 +23,7 @@ import {
   findByArchetype,
   type SoloShift,
 } from '../testing';
-import { SHIFT_DURATION_SEC } from '../types';
+import { SHIFT_DURATION_SEC, type CaseEvent } from '../types';
 
 const MIN = 60;
 
@@ -225,7 +228,9 @@ describe('pronouns and verb agreement', () => {
     for (let i = 0; i < 15; i++) {
       for (const c of generateWard({ seed: `PROSE${i}` }).cases) {
         const pages = c.events.flatMap((e) =>
-          typeof e.page === 'function' ? grades.map(e.page) : [e.page ?? ''],
+          typeof e.page === 'function'
+            ? renderPage(e.page, grades)
+            : [e.page ?? ''],
         );
         const prose = [
           c.handoff.summary,
@@ -1102,9 +1107,40 @@ function claimsDistress(text: string): boolean {
   return DISTRESS_LANGUAGE.some((re) => re.test(text));
 }
 
+/**
+ * A nurse saying, in their own words, that the patient has a temperature.
+ *
+ * "Warm to touch" and "shivering" are deliberately absent: both precede the
+ * fever rather than report it, and a rigor with a normal thermometer is a real
+ * and teachable thing.
+ */
+const FEVER_LANGUAGE: RegExp[] = [
+  /spiked/i,
+  /\bfever\b/i,
+  /febrile/i,
+];
+
+function claimsFever(text: string): boolean {
+  return FEVER_LANGUAGE.some((re) => re.test(text));
+}
+
+/**
+ * Any temperature a page reads out loud.
+ *
+ * Reading the number out is not a claim of fever — "temp is 37.1, up on
+ * earlier" is an honest call — but it is a claim about the thermometer, so it
+ * has to match the one the player will see on the next set of vitals. The range
+ * is narrow enough that lactates, potassiums and pH values do not match it.
+ */
+const QUOTED_TEMP = /\b(3[5-9]\.\d|4[0-2]\.\d)\b/g;
+
+/** The lowest temperature a nurse would describe as a fever. */
+const FEVER_FLOOR_C = 37.4;
+
 describe('a page never describes a patient the player cannot find', () => {
-  it('claims distress only when the bedside actually shows it', () => {
+  it('claims distress, and a fever, only when the patient has one', () => {
     const offenders: string[] = [];
+    const feverOffenders: string[] = [];
 
     // Three points on the continuum rather than five, and nine hours rather than
     // eleven. Every case declares at 00:20 here and the longest script closes
@@ -1126,6 +1162,26 @@ describe('a page never describes a patient the player cannot find', () => {
           for (const message of s.patient.messages) {
             if (message.author !== 'nurse' || seen.has(message.id)) continue;
             seen.add(message.id);
+
+            // A page that says the patient has spiked is contradicted by the very
+            // next set of vitals if they have not. The nurse is the one channel
+            // the game asks players to trust; it cannot be the one that lies.
+            const quoted = [...message.text.matchAll(QUOTED_TEMP)].map((m) => Number(m[1]));
+            if (claimsFever(message.text) || quoted.length > 0) {
+              const tempC = temperature(
+                s.engine.snapshot(s.patient),
+                s.patient.case.tempOffset,
+              );
+              const lies = claimsFever(message.text) && tempC < FEVER_FLOOR_C;
+              const misquotes = quoted.some((t) => Math.abs(t - tempC) > 0.5);
+              if (lies || misquotes) {
+                feverOffenders.push(
+                  `${archetype.id}@${severity}: "${message.text.slice(0, 90)}" ` +
+                  `(temp ${tempC.toFixed(1)})`,
+                );
+              }
+            }
+
             if (!claimsDistress(message.text)) continue;
             if (Math.max(gestalt.wob, gestalt.perf) >= 1) continue;
             offenders.push(
@@ -1138,6 +1194,7 @@ describe('a page never describes a patient the player cannot find', () => {
     }
 
     expect(offenders).toEqual([]);
+    expect(feverOffenders).toEqual([]);
   });
 
   it('escalates urgency from the patient rather than from the script', () => {
@@ -1448,6 +1505,128 @@ describe('a diagnostic study can find the diagnosis', () => {
       expect(impression, id).not.toMatch(/Clear lung fields/);
       expect(impression, id).not.toMatch(/consolidation.*No focal consolidation/i);
     }
+  });
+
+  it('never calls a flooded heart normal, and never reads it as an embolism', () => {
+    const s = soloShift('adhf-mislabeled', { severity: 0.5, declareAt: 20 * 60 });
+    const echo = () => resolveLabPanel('Bedside echo', s.engine.snapshot(s.patient),
+      s.patient.params, 0, 0, 'x', s.patient.case.findings).impression!;
+
+    // Before the event this patient is already a cardiomyopathy with a raised
+    // wedge — the echo that reported "normal biventricular size and function"
+    // was the single least useful line the study could produce.
+    expect(echo()).not.toMatch(/Normal left ventricular size and systolic function/);
+
+    advanceToDeclaration(s, 20, 30);
+    const wet = echo();
+    expect(wet).toMatch(/hypokinetic|EF/);
+    expect(wet).toMatch(/filling pressures/);
+    // The right ventricle dilates behind the wedge, and saying so in the words
+    // that belong to a massive embolus makes the CT look like a false negative.
+    expect(wet).not.toMatch(/D-sign/);
+  });
+
+  it('keeps the echo and the CT telling the same story', () => {
+    // Acute chest syndrome: hypoxic vasoconstriction loads the right ventricle,
+    // and there is no clot. The two studies have to agree about that.
+    const acs = soloShift('sickle-acute-chest', { severity: 0.6, declareAt: 20 * 60 });
+    advanceToDeclaration(acs, 140, 30);
+    const study = (panel: string, sh: typeof acs) => resolveLabPanel(panel,
+      sh.engine.snapshot(sh.patient), sh.patient.params, 0, 0, 'x', sh.patient.case.findings).impression!;
+
+    expect(study('CT PE protocol', acs)).toMatch(/No filling defect/);
+    expect(study('Bedside echo', acs)).not.toMatch(/D-sign/);
+    expect(study('Bedside echo', acs)).toMatch(/right ventricle/i);
+
+    // A massive embolus is the case that earns those words.
+    const pe = soloShift('pulmonary-embolism', { severity: 0.5, declareAt: 20 * 60 });
+    advanceToDeclaration(pe, 25, 30);
+    expect(study('CT PE protocol', pe)).toMatch(/embolus/i);
+    expect(study('Bedside echo', pe)).toMatch(/D-sign/);
+  });
+
+  it('does not report a saddle embolus in a patient whose pulmonary pressure is old', () => {
+    for (const id of ['pah-rv-failure', 'meth-pah-right-failure', 'withdrawal-in-pah']) {
+      const s = soloShift(id, { severity: 0.6, declareAt: 20 * 60 });
+      advanceToDeclaration(s, 40, 30);
+      const ct = resolveLabPanel('CT PE protocol', s.engine.snapshot(s.patient),
+        s.patient.params, 0, 0, 'x', s.patient.case.findings).impression!;
+      expect(ct, id).not.toMatch(/saddle embolus|filling defect in the pulmonary arterial tree\./i);
+      expect(ct, id).toMatch(/pulmonary arterial hypertension/i);
+    }
+  });
+});
+
+describe('the glucose', () => {
+  it('rises with the illness and is reported on a fingerstick', () => {
+    const s = soloShift('urosepsis', { severity: 0.8, declareAt: 20 * 60 });
+    const before = s.engine.glucoseFor(s.patient);
+    advanceToDeclaration(s, 120, 30);
+    expect(s.engine.glucoseFor(s.patient)).toBeGreaterThan(before);
+
+    expect(s.engine.placeOrder(s.patient, 'lab-glucose')).toBeNull();
+    run(s.engine, 10 * MIN, 30);
+    const result = s.patient.labs.find((l) => l.panel === 'Glucose');
+    expect(result).toBeDefined();
+    expect(result!.values[0].value).toBeCloseTo(s.engine.glucoseFor(s.patient), 0);
+  });
+
+  it('moves with what is given, and drifts back when it wears off', () => {
+    const s = soloShift('benign-cellulitis', { severity: 0.3, declareAt: 20 * 60 });
+    const baseline = s.engine.glucoseFor(s.patient);
+
+    s.engine.placeOrder(s.patient, 'dextrose-50');
+    run(s.engine, 10 * MIN, 30);
+    const peak = s.engine.glucoseFor(s.patient);
+    expect(peak).toBeGreaterThan(baseline + 60);
+
+    run(s.engine, 3 * 3600, 60);
+    expect(s.engine.glucoseFor(s.patient)).toBeLessThan(baseline + 15);
+  });
+
+  it('lets insulin given to someone who did not need it do what insulin does', () => {
+    const s = soloShift('benign-cellulitis', { severity: 0.3, declareAt: 20 * 60 });
+    // Where this patient starts from is the comorbidity sampler's business — a
+    // cellulitic who also happens to be diabetic runs high — so the claim is
+    // about the move, not about an absolute.
+    const before = s.engine.glucoseFor(s.patient);
+    s.engine.placeOrder(s.patient, 'insulin-correction');
+    run(s.engine, 20 * MIN, 30);
+    expect(s.engine.glucoseFor(s.patient)).toBeLessThan(before - 50);
+
+    // Enough of it and anybody is hypoglycemic — and it is the nurse at the
+    // bedside who notices, not the chart.
+    for (let dose = 0; dose < 14 && s.engine.glucoseFor(s.patient) > 55; dose++) {
+      s.engine.placeOrder(s.patient, 'insulin-correction');
+      run(s.engine, 20 * MIN, 30);
+    }
+    expect(s.engine.glucoseFor(s.patient)).toBeLessThan(60);
+    expect(answerQuestion('mental', s.patient, s.engine.snapshot(s.patient)))
+      .toMatch(/sweaty|clammy/i);
+  });
+});
+
+describe('the pulmonary artery catheter', () => {
+  it('measures what the player has been inferring, and only in the unit', () => {
+    const s = soloShift('adhf-mislabeled', { severity: 0.2, declareAt: 20 * 60 });
+    expect(s.engine.placeOrder(s.patient, 'swan')).toMatch(/ICU/i);
+    expect(s.patient.swan).toBe(false);
+
+    s.engine.placeOrder(s.patient, 'transfer-icu');
+    run(s.engine, 90 * MIN, 30);
+    expect(s.engine.placeOrder(s.patient, 'swan')).toBeNull();
+    run(s.engine, 40 * MIN, 30);
+    expect(s.patient.swan).toBe(true);
+    // A line that is in is a monitor that is on.
+    expect(s.patient.monitored).toBe(true);
+
+    const numbers = swanNumbers(s.engine.snapshot(s.patient), s.patient.params);
+    // Cardiogenic pulmonary edema: high wedge, low index, and a PA diastolic
+    // that tracks the wedge because the lung itself is not the obstruction.
+    expect(numbers.pcwp).toBeGreaterThan(18);
+    expect(numbers.ci).toBeLessThan(2.5);
+    expect(numbers.paSystolic).toBeGreaterThan(numbers.paDiastolic);
+    expect(numbers.paMean).toBeGreaterThan(numbers.pcwp);
   });
 });
 
@@ -1814,6 +1993,37 @@ describe('most of a list is people whose night passes', () => {
     expect(debrief.outcomeTone).toBe('good');
   });
 
+  it('does not recommend air hunger relief to a patient on a ventilator', () => {
+    // The expectations are written before the night happens, and some of them
+    // stop making sense in the course of it.
+    const s = soloShift('end-of-life-pneumonia', { severity: 0.6, declareAt: 20 * 60 });
+    expect(s.patient.case.expectedOrders).toContain('morphine-comfort');
+
+    advanceToDeclaration(s, 30, 30);
+    s.engine.placeOrder(s.patient, 'transfer-icu');
+    run(s.engine, 90 * MIN, 30);
+    // Without it, the expectation stands and the debrief names it.
+    expect(buildReport([s.patient]).debriefs[0].misses.join(' ')).toMatch(/air hunger/i);
+
+    expect(s.engine.placeOrder(s.patient, 'intubate')).toBeNull();
+    run(s.engine, 30 * MIN, 30);
+
+    const [debrief] = buildReport([s.patient]).debriefs;
+    expect(debrief.misses.join(' ')).not.toMatch(/air hunger/i);
+  });
+
+  it('credits either parenteral opioid for the pain a crisis is made of', () => {
+    const s = soloShift('sickle-vaso-occlusive', { severity: 0.6, declareAt: 20 * 60 });
+    expect(s.patient.case.expectedOrders).toContain('hydromorphone');
+
+    advanceToDeclaration(s, 30, 30);
+    s.engine.placeOrder(s.patient, 'morphine-comfort');
+    run(s.engine, 20 * MIN, 30);
+
+    const [debrief] = buildReport([s.patient]).debriefs;
+    expect(debrief.misses.join(' ')).not.toMatch(/Hydromorphone/);
+  });
+
   it('still runs the illness when the case is asked for by name', () => {
     // Every calibration run and every test in this file depends on it.
     for (const archetype of ARCHETYPES.filter((a) => (a.declareChance ?? 1) < 1)) {
@@ -2100,12 +2310,27 @@ function playerFacingText(): string[] {
         for (const e of c.events) {
           if (!e.page) continue;
           if (typeof e.page === 'string') out.push(e.page);
-          else for (const g of grades) out.push(e.page(g));
+          else out.push(...renderPage(e.page, grades));
         }
       }
     }
   }
   return out;
+}
+
+/**
+ * Every branch of a page template, at every bedside grade and on both sides of
+ * whatever temperature it quotes. A page that reads correctly at 39.1 and
+ * ungrammatically at 37.2 is a page a player will eventually be sent.
+ */
+const PAGE_TEMPS = [36.9, 37.6, 38.2, 39.4];
+
+function renderPage(
+  page: NonNullable<CaseEvent['page']>,
+  grades: Gestalt[],
+): string[] {
+  if (typeof page === 'string') return [page];
+  return grades.flatMap((g) => PAGE_TEMPS.map((tempC) => page(g, { tempC })));
 }
 
 describe('the ward speaks American', () => {

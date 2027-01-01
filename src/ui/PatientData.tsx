@@ -1,22 +1,17 @@
-import { useState } from 'react';
-import type { PatientView, LabResult, Vitals, OrderCategory } from '../game/types';
-import { ORDERS, ORDER_CATEGORIES } from '../game/orders';
-import { ageLabel, clockTime, isAbnormal } from '../game/clinical';
+import type { PatientView, LabResult, Vitals } from '../game/types';
+import { ageLabel, clockTime, isAbnormal, swanNumbers } from '../game/clinical';
 import { HandoffCard } from './HandoffCard';
 
 /**
- * The right-hand column: what is known about this patient, and everything the
- * player can do about it.
+ * Everything that is known about this patient.
+ *
+ * Deliberately separate from the orders. The two were one scrolling column, and
+ * the consequence was a player who spent the night travelling between them:
+ * read the vitals at the top, scroll past the chart to the order palette at the
+ * bottom, place the order, scroll back up to see what it did. Data and action
+ * are the two halves of the same decision and they belong side by side.
  */
-export function PatientDetail({
-  view,
-  onOrder,
-  time,
-}: {
-  view: PatientView;
-  onOrder: (orderId: string) => void;
-  time: number;
-}) {
+export function PatientData({ view }: { view: PatientView }) {
   const { runtime: p, displayVitals, vitalsAgeSec, live } = view;
   const dead = p.status === 'died';
 
@@ -66,6 +61,13 @@ export function PatientDetail({
         <div className="section-title">Vitals</div>
         <VitalsCard vitals={displayVitals} ageSec={vitalsAgeSec} live={live} dead={dead} />
 
+        {p.swan && !dead && (
+          <>
+            <div className="section-title">Pulmonary artery catheter</div>
+            <SwanCard view={view} />
+          </>
+        )}
+
         {p.labs.length > 0 && (
           <>
             <div className="section-title">Results</div>
@@ -100,27 +102,6 @@ export function PatientDetail({
             </div>
           </>
         )}
-
-        {p.orders.length > 0 && (
-          <>
-            <div className="section-title">Orders placed</div>
-            <div className="active-orders">
-              {p.orders.map((o) => (
-                <span
-                  key={o.id}
-                  className={`order-chip${time < o.effectiveAt ? ' pending' : ''}`}
-                  title={time < o.effectiveAt ? `Takes effect ${clockTime(o.effectiveAt)}` : undefined}
-                >
-                  {o.label}
-                  {time < o.effectiveAt ? ' …' : ''}
-                </span>
-              ))}
-            </div>
-          </>
-        )}
-
-        <div className="section-title">Place an order</div>
-        <OrderPalette patient={view} onOrder={onOrder} disabled={dead} />
       </div>
     </div>
   );
@@ -182,6 +163,45 @@ function VitalsCard({
   );
 }
 
+/**
+ * The invasive numbers, for the one patient somebody floated a catheter on.
+ *
+ * Always live: a transducer does not go stale, which is most of the reason the
+ * line is there. The reference ranges are the ones a unit works to, so a wedge
+ * of 28 and a cardiac index of 1.8 read as the two halves of cardiogenic shock
+ * rather than as four digits on a monitor.
+ */
+function SwanCard({ view }: { view: PatientView }) {
+  const s = swanNumbers(view.snapshot, view.runtime.params);
+  return (
+    <div className="vitals-card">
+      <div className="staleness">
+        <span className="dot ok" />
+        <span>LIVE · transduced</span>
+      </div>
+      <div className="vitals-grid swan-grid">
+        <Vital label="RA" value={s.ra.toFixed(0)} warn={s.ra > 12} bad={s.ra > 18} />
+        <Vital
+          label="PA"
+          value={`${s.paSystolic.toFixed(0)}/${s.paDiastolic.toFixed(0)}`}
+          warn={s.paMean > 25}
+          bad={s.paMean > 40}
+        />
+        <Vital label="PA mean" value={s.paMean.toFixed(0)} warn={s.paMean > 25} bad={s.paMean > 40} />
+        <Vital label="Wedge" value={s.pcwp.toFixed(0)} warn={s.pcwp > 18} bad={s.pcwp > 25} />
+        <Vital label="CO" value={s.co.toFixed(1)} warn={s.co < 4} bad={s.co < 2.5} />
+        <Vital label="CI" value={s.ci.toFixed(1)} warn={s.ci < 2.2} bad={s.ci < 1.8} />
+        <Vital label="SVR" value={s.svr.toFixed(0)} warn={s.svr < 800 || s.svr > 1400} />
+        <Vital label="PVR" value={s.pvr.toFixed(0)} warn={s.pvr > 240} bad={s.pvr > 400} />
+        <Vital label="SvO₂" value={`${s.svO2.toFixed(0)}%`} warn={s.svO2 < 65} bad={s.svO2 < 55} />
+      </div>
+      <div style={{ marginTop: 8, fontSize: 11, color: 'var(--text-faint)', fontFamily: 'var(--mono)' }}>
+        TPG {s.tpg.toFixed(0)} mmHg · resistances in dyne·s·cm⁻⁵
+      </div>
+    </div>
+  );
+}
+
 function Vital({
   label,
   value,
@@ -224,68 +244,5 @@ function LabCard({ lab }: { lab: LabResult }) {
         </div>
       )}
     </div>
-  );
-}
-
-function OrderPalette({
-  patient,
-  onOrder,
-  disabled,
-}: {
-  patient: PatientView;
-  onOrder: (orderId: string) => void;
-  disabled: boolean;
-}) {
-  const [tab, setTab] = useState<OrderCategory>('nursing');
-  const p = patient.runtime;
-  const placed = new Set(p.orders.map((o) => o.orderId));
-
-  const visible = ORDERS.filter((o) => o.category === tab);
-
-  return (
-    <>
-      <div className="order-tabs">
-        {ORDER_CATEGORIES.map((c) => (
-          <button
-            key={c.id}
-            className={`order-tab${c.id === tab ? ' active' : ''}`}
-            onClick={() => setTab(c.id)}
-          >
-            {c.label}
-          </button>
-        ))}
-      </div>
-
-      {visible.map((o) => {
-        const alreadyPlaced = o.once === true && placed.has(o.id);
-        const locked = o.requiresIcu === true && p.location !== 'icu';
-        return (
-          <button
-            key={o.id}
-            className={`order-btn${alreadyPlaced ? ' placed' : ''}`}
-            disabled={disabled || alreadyPlaced}
-            onClick={() => onOrder(o.id)}
-            title={locked ? 'Requires ICU-level care' : undefined}
-          >
-            <div className="ob-label">
-              {o.label}
-              {locked && <span className="lock">ICU only</span>}
-              {alreadyPlaced && <span className="ob-lead">ordered</span>}
-            </div>
-            <div className="ob-detail">{o.detail}</div>
-            {o.leadTimeSec > 0 && (
-              <div className="ob-lead">
-                ~{Math.round(o.leadTimeSec / 60)} min to take effect
-              </div>
-            )}
-            {o.lab && (
-              <div className="ob-lead">
-                result in ~{Math.round(o.lab.turnaroundSec / 60)} min
-              </div>
-            )}
-          </button>
-        );
-      })}
-    </>
   );
 }

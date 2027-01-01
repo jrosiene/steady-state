@@ -134,10 +134,18 @@ export const ORDERS: OrderDef[] = [
   },
   {
     id: 'morphine-comfort',
-    label: 'Morphine 2 mg for air hunger',
+    label: 'Morphine 2 mg IV for air hunger',
     category: 'comfort',
     detail: 'Relieves the sensation of breathlessness. Blunts respiratory drive — appropriate when comfort is the goal, harmful when it is not.',
     leadTimeSec: 600,
+    // Either parenteral opioid does the other's work: this one relieves severe
+    // pain and hydromorphone relieves air hunger. The debrief should not report a
+    // miss against whichever of the two the case happened to be written with.
+    covers: ['hydromorphone'],
+    // Air hunger is a symptom of a patient who is breathing. Once they are on a
+    // ventilator the question the order answers no longer exists, and a debrief
+    // that recommends it anyway is reading a checklist rather than the night.
+    supersededBy: ['intubate'],
     ack: (v) => `I'll give it and stay with ${v.obj}.`,
     interventions: [
       // Depresses the ventilatory controller. Hypoventilation, CO2 retention and
@@ -163,6 +171,10 @@ export const ORDERS: OrderDef[] = [
     category: 'comfort',
     detail: 'IV opioid for severe pain. Works in minutes. Depresses breathing more than the oral dose does, and more again in someone old, frail or with sleep apnea.',
     leadTimeSec: 600,
+    // Relieves air hunger as well as pain, so it satisfies a case written around
+    // the comfort dose. Not superseded by intubation the way that one is: the
+    // lesson in a sickle crisis is that the analgesia itself was owed.
+    covers: ['morphine-comfort'],
     ack: (v) => `Pushed it. I'll check ${v.poss} sedation score in half an hour.`,
     interventions: [
       { label: `${OPIOID_LABEL_PREFIX} hydromorphone`, category: 'treatment', kind: 'bolus', target: 'ventDepression', delta: 0.3, tauOn: 480, eliminationHalfLife: 9000 },
@@ -525,7 +537,29 @@ export const ORDERS: OrderDef[] = [
     category: 'meds',
     detail: 'Shifts potassium into cells within minutes. Buys time; it does not remove any potassium from the body.',
     leadTimeSec: 480,
+    // Net effect on the glucose is the dextrose, which outlasts nothing: the
+    // insulin is still working when the amp has gone, which is why it is the
+    // recheck that matters rather than the order.
+    glucoseDelta: 35,
     ack: "Ten of regular with an amp of D50, and I'll recheck the glucose in an hour.",
+  },
+  {
+    id: 'dextrose-50',
+    label: 'Dextrose 50% — one amp IV',
+    category: 'meds',
+    detail: 'Treats a documented hypoglycemia in minutes. Buys a number, not a fix: recheck, and find out why it was low.',
+    leadTimeSec: 300,
+    glucoseDelta: 115,
+    ack: (v) => `Pushing the amp now. I'll recheck ${v.poss} sugar in fifteen minutes.`,
+  },
+  {
+    id: 'insulin-correction',
+    label: 'Insulin — correction scale',
+    category: 'meds',
+    detail: 'Subcutaneous correction for hyperglycemia. Acts over hours, and on a patient who was not hyperglycemic it is a cause of hypoglycemia rather than a treatment for anything.',
+    leadTimeSec: 900,
+    glucoseDelta: -70,
+    ack: "I'll cover it on the scale and recheck before breakfast.",
   },
   {
     id: 'calcium-gluconate',
@@ -709,6 +743,15 @@ export const ORDERS: OrderDef[] = [
   },
 
   // ─── Labs / imaging ───────────────────────────────────────────────────────
+  {
+    id: 'lab-glucose',
+    label: 'Point-of-care glucose',
+    category: 'labs',
+    detail: 'Fingerstick at the bedside. The first test on anyone confused, drowsy, sweaty or newly off — and the fastest result on the ward.',
+    leadTimeSec: 0,
+    lab: { panel: 'Glucose', turnaroundSec: 300 },
+    ack: "I'll do a fingerstick now.",
+  },
   { id: 'lab-lactate', label: 'Lactate', category: 'labs', detail: 'Marker of tissue hypoperfusion.', leadTimeSec: 0, lab: { panel: 'Lactate', turnaroundSec: 1500 }, ack: "Drawing a lactate." },
   { id: 'lab-vbg', label: 'Venous blood gas', category: 'labs', detail: 'pH, pCO₂, bicarbonate, lactate.', leadTimeSec: 0, lab: { panel: 'VBG', turnaroundSec: 1200 }, ack: "Sending a VBG." },
   { id: 'lab-abg', label: 'Arterial blood gas', category: 'labs', detail: 'Oxygenation and ventilation.', leadTimeSec: 0, lab: { panel: 'ABG', turnaroundSec: 1500 }, ack: "I'll call respiratory for an ABG." },
@@ -750,6 +793,18 @@ export const ORDERS: OrderDef[] = [
     // is the one thing about a night shift that is never true.
     leadTimeSec: 150,
     ack: "Going in to get them.",
+  },
+  {
+    id: 'swan',
+    label: 'Pulmonary artery catheter',
+    category: 'nursing',
+    detail: 'Floats a Swan–Ganz. Gives continuous right atrial and pulmonary artery pressures, a wedge, a thermodilution output and a mixed venous saturation. Measures; treats nothing.',
+    leadTimeSec: 1800,
+    once: true,
+    requiresIcu: true,
+    startsMonitoring: true,
+    startsSwan: true,
+    ack: (v) => `I'll set up for a Swan and get the kit — we'll float it from the right IJ. Give us half an hour with ${v.obj}.`,
   },
   {
     id: 'telemetry',
